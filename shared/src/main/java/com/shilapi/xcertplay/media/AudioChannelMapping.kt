@@ -11,7 +11,9 @@ internal enum class AudioChannel {
     MEDIA,
     PHONE,
     ASSISTANT,
-    NAVIGATION,
+    NAVIGATION;
+
+    fun reportName(): String = if (this == PHONE) "CALL" else name
 }
 
 internal enum class AudioContentType {

@@ -105,6 +105,11 @@ data class AirPlayConfig(
      * restricted the same way, because the iPhone picks one format for both directions.
      */
     val callAtCallRate: Boolean = false,
+    /**
+     * Bound the control connections the listener keeps and close one that has not passed pair-verify in time
+     * (see [com.shilapi.xcertplay.network.AirPlayConnectionLimits]). Experimental and off by default.
+     */
+    val limitControlConnections: Boolean = false,
 )
 
 /** The offer, SETUP and controls must all honor the user's audio-output setting. */

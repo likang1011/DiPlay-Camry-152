@@ -290,14 +290,7 @@ class NcmUsbBridge internal constructor(
         }
         // Wakes a reader blocked in requestWait(); it then observes the closed state.
         runCatching { requestToClose?.cancel() }
-        statusThread?.let { thread ->
-            thread.interrupt()
-            try {
-                thread.join(STATUS_POLL_TIMEOUT_MILLIS + 250L)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-        }
+        statusThread?.let(::endStatusThread)
         for (usbInterface in claimedInterfaces.asReversed()) {
             try {
                 connection.releaseInterface(usbInterface)
@@ -310,14 +303,31 @@ class NcmUsbBridge internal constructor(
         runCatching { requestToClose?.close() }
     }
 
+    private fun endStatusThread(thread: Thread) {
+        thread.interrupt()
+        val deadline = System.nanoTime() + (STATUS_START_READ_TIMEOUT_MILLIS + 250L) * 1_000_000L
+        var interrupted = false
+        while (thread.isAlive) {
+            val remainingNanos = deadline - System.nanoTime()
+            if (remainingNanos <= 0) break
+            try {
+                thread.join((remainingNanos + 999_999L) / 1_000_000L)
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+
     private fun drainStatus(endpoint: UsbEndpoint) {
-        val buffer = ByteArray(endpoint.maxPacketSize.coerceAtLeast(64))
-        var loggedFirst = false
+        val requestBytes = endpoint.maxPacketSize.coerceAtLeast(64)
+        // Allocate in ART Large Object Space (>= 12 KiB) so bulkTransfer never pins moving-GC heap pages.
+        val buffer = ByteArray(maxOf(requestBytes, STATUS_BUFFER_BYTES))
+        var loggedCount = 0
         while (statusRunning.get()) {
-            // Short synchronous polls keep this thread out of JNI critical sections most of the time;
-            // notifications are rare, small interrupt packets that are only logged.
+            val timeout = if (linkOpenedAtNanos == 0L) STATUS_START_READ_TIMEOUT_MILLIS else STATUS_POLL_TIMEOUT_MILLIS
             val transferred = try {
-                connection.bulkTransfer(endpoint, buffer, buffer.size, STATUS_POLL_TIMEOUT_MILLIS)
+                connection.bulkTransfer(endpoint, buffer, requestBytes, timeout)
             } catch (_: RuntimeException) {
                 return
             }
@@ -329,11 +339,11 @@ class NcmUsbBridge internal constructor(
                 }
                 continue
             }
-            if (!loggedFirst) {
-                loggedFirst = true
+            if (loggedCount < 4) {
+                loggedCount++
                 Log.i(
                     IphoneCarPlayConfiguration.TAG,
-                    "ncm status notification bytes=$transferred data=${buffer.copyOf(transferred).hex(32)}",
+                    "ncm status notification #$loggedCount bytes=$transferred data=${buffer.copyOf(transferred).hex(32)}",
                 )
             }
         }
@@ -717,5 +727,7 @@ class NcmUsbBridge internal constructor(
         private const val CDC_ETHERNET_SUBTYPE = 0x0f
         private const val USB_ENGLISH_US = 0x0409
         private const val USB_CONTROL_TIMEOUT_MILLIS = 1_000
+        private const val STATUS_START_READ_TIMEOUT_MILLIS = 300
+        private const val STATUS_BUFFER_BYTES = 16 * 1024
     }
 }

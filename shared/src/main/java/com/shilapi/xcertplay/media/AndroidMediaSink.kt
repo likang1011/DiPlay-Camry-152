@@ -181,9 +181,15 @@ internal class AudioFocusCoordinator(
             request = null
             requestedChannel = null
         }
-        val line = "Audio: focus requested channel=${primary.channel} gain=$gain granted=$result activeTracks=${active.size}"
+        val line = "Audio: focus requested channel=${primary.channel.reportName()} gain=$gain granted=$result " +
+            "activeTracks=${active.size}"
         Log.i(TAG, line)
         runCatching { report(line) }
+    }
+
+    @Synchronized
+    fun setReverseDucked(ducked: Boolean) {
+        setMediaVolume(if (ducked) DUCKED_VOLUME else FULL_VOLUME)
     }
 
     private fun setMediaVolume(volume: Float) {
@@ -267,6 +273,8 @@ class AndroidMediaSink(
     navigationPromptAudioFocus: Boolean = false,
     /** False in pure Hi-Fi DSP Bluetooth bypass mode so AudioTrack/MediaAudioBuffer/Watchdog/Speex are never allocated. */
     private val initializeAudioStack: Boolean = true,
+    /** True when DSP mode should silently hold Pioneer 401 media slot (300) for cluster IQT & wheel keys. */
+    private val silentHold401Slot: Boolean = false,
 ) : MediaSink {
     // Each downlink publishes its own reference; a mic must match that stream and sample rate.
     private val callEchoReferences = ConcurrentHashMap<AudioStreamId, EchoReference>()
@@ -645,6 +653,26 @@ class AndroidMediaSink(
         }
     }
 
+    private val reverseRadarDucking = ReverseRadarAudioDuckingPolicy(
+        dspBypassProvider = { !initializeAudioStack },
+    )
+
+    fun onSessionActive() {
+        if (!initializeAudioStack && silentHold401Slot) {
+            audibleRouteHeld = true
+            prepareMediaRoute()
+        }
+    }
+
+    fun setReverseGearActive(inReverse: Boolean) {
+        val mediaPlaying = synchronized(mediaAudioTypes) { mediaAudioTypes.isNotEmpty() }
+        when (reverseRadarDucking.onReverseStateChanged(inReverse, mediaPlaying)) {
+            ReverseAudioDuckingAction.DUCK_OR_PAUSE -> audioFocusCoordinator.setReverseDucked(true)
+            ReverseAudioDuckingAction.RESTORE -> audioFocusCoordinator.setReverseDucked(false)
+            ReverseAudioDuckingAction.NONE -> Unit
+        }
+    }
+
     override fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {
         if (!initializeAudioStack) return
         if (usesPioneerUsb(format)) pioneerUsbRoute?.acquire(id)
@@ -691,13 +719,16 @@ class AndroidMediaSink(
         }
     }
 
-    // Siri on iOS teardowns its first speech stream while our uplink for it is still starting,
-    // then re-SETUPs at another rate (48 kHz probe, then 24 kHz); a stopped-before-started
-    // uplink and a reused stale one both leave the phone's real stream without car audio.
-    @Synchronized
+    @Volatile private var microphoneClosed = false
+
     override fun onMicrophoneStarted(id: AudioStreamId, config: MicrophoneConfig) {
         if (!initializeAudioStack) return
-        // This callback runs on the downlink thread; microphone failures must not stop playback.
+        MicrophoneLifecycleWorker.execute { startMicrophone(id, config) }
+    }
+
+    private fun startMicrophone(id: AudioStreamId, config: MicrophoneConfig) {
+        if (microphoneClosed || !initializeAudioStack) return
+        // This callback runs on MicrophoneLifecycleWorker; microphone failures must not stop playback.
         try {
             pioneerMicrophoneRole?.acquire(id)
             val speakerphoneCall = config.audioType == "telephony" &&
@@ -762,12 +793,15 @@ class AndroidMediaSink(
         } catch (error: Exception) {
             Log.e("xcertplay-usb", "microphone start failed stream=$id", error)
             MicrophoneCaptureStats.reportStartFailure(config, error, onAudioDiagnostic)
-            onMicrophoneStopped(id)
+            stopMicrophone(id)
         }
     }
 
-    @Synchronized
     override fun onMicrophoneStopped(id: AudioStreamId) {
+        MicrophoneLifecycleWorker.execute { stopMicrophone(id) }
+    }
+
+    private fun stopMicrophone(id: AudioStreamId) {
         try {
             microphoneUplinks.remove(id)?.close()
         } finally {
@@ -873,11 +907,14 @@ class AndroidMediaSink(
         callEchoReferences.clear()
         val hadMedia = synchronized(mediaAudioTypes) { mediaAudioTypes.isNotEmpty().also { mediaAudioTypes.clear() } }
         if (hadMedia) onMediaAudioChanged(false)
-        try {
-            microphoneUplinks.values.forEach(MicrophoneUplink::close)
-        } finally {
-            microphoneUplinks.clear()
-            try { restoreAudioMode(null) } finally { pioneerMicrophoneRole?.close() }
+        microphoneClosed = true
+        MicrophoneLifecycleWorker.execute {
+            try {
+                microphoneUplinks.values.forEach(MicrophoneUplink::close)
+            } finally {
+                microphoneUplinks.clear()
+                try { restoreAudioMode(null) } finally { pioneerMicrophoneRole?.close() }
+            }
         }
     }
 

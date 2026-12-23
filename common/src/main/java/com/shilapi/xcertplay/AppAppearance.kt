@@ -38,7 +38,7 @@ internal fun shouldDeferAppearanceRender(windowKeyLearning: Boolean, serviceKeyL
     windowKeyLearning || serviceKeyLearning
 
 internal fun Context.resolveAppNightNow(hostNight: Boolean? = AppAppearanceRuntime.hostNight()): Boolean {
-    val now = Calendar.getInstance()
+    val now = com.shilapi.xcertplay.airplay.TrustedWallClock.localCalendar()
     return resolveAppNight(
         appearance = AirPlayPersistence.loadAppAppearance(this),
         carPlayMode = AirPlayPersistence.loadCarPlayNightMode(this),

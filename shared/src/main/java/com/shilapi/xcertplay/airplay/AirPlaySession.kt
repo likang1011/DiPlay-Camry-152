@@ -454,6 +454,7 @@ class AirPlaySession(
         var accumulated = ByteArray(0)
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var closeReason = "session closed"
+        var refusalReported = false
         try {
             while (!closed.get()) {
                 val count = input.read(buffer)
@@ -497,7 +498,17 @@ class AirPlaySession(
                             "bodyHex=${request.body.toHex()}"
                     }
                     val response = try {
-                        handle(request)
+                        if (activeCipher == null && needsPairVerify(request)) {
+                            debugLog(
+                                AirPlayControlDiagnostics.request(request.method, request.path, request.body.size) +
+                                    " refused before pair-verify",
+                                !refusalReported,
+                            )
+                            refusalReported = true
+                            RtspMessage.Response(status = STATUS_AUTHORIZATION_REQUIRED)
+                        } else {
+                            handle(request)
+                        }
                     } catch (error: Exception) {
                         Log.e(
                             TAG,
@@ -521,6 +532,7 @@ class AirPlaySession(
                         val keys = pairVerify.controlKeys!!
                         cipher = ControlCipher(keys.readKey, keys.writeKey)
                         debugLog("airplay control encryption enabled")
+                        accumulated = ByteArray(0)
                     }
                 }
                 output.flush()
@@ -533,6 +545,12 @@ class AirPlaySession(
             debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams")
             close()
         }
+    }
+
+    private fun needsPairVerify(request: RtspMessage.Request): Boolean {
+        val path = request.path.lowercase()
+        return request.method in SESSION_METHODS || request.method in BUFFERED_AUDIO_METHODS ||
+            path.endsWith("/feedback") || path.endsWith("/command")
     }
 
     private fun handle(request: RtspMessage.Request): RtspMessage.Response {
@@ -977,6 +995,7 @@ class AirPlaySession(
         const val PLIST_CONTENT_TYPE = "application/x-apple-binary-plist"
         const val PAIRING_CONTENT_TYPE = "application/pairing+tlv8"
         const val OCTET_CONTENT_TYPE = "application/octet-stream"
+        const val STATUS_AUTHORIZATION_REQUIRED = 470
 
         const val STREAM_TYPE_MAIN_SCREEN = 110
         const val STREAM_TYPE_ALT_SCREEN = 111
@@ -985,6 +1004,7 @@ class AirPlaySession(
         const val STREAM_TYPE_MAIN_HIGH_AUDIO = 102
         const val STREAM_TYPE_DATA = 130
         const val STREAM_TYPE_MAIN_BUFFERED_AUDIO = 103
+        private val SESSION_METHODS = setOf("SETUP", "RECORD", "TEARDOWN", "SET_PARAMETER")
         private val BUFFERED_AUDIO_METHODS = setOf("SETRATE", "SETRATEANCHORTIME", "GETANCHOR", "FLUSHBUFFERED")
 
         const val READ_CHUNK_BYTES = 16 * 1024

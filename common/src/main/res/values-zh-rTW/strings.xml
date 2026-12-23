@@ -1024,4 +1024,5 @@
     <string name="dsp_anti_silence_hint">目前音訊旁路至 DSP 藍牙，若無聲請確認 iPhone 已連上 DSP 藍牙</string>
     <string name="dsp_fallback_401_button">一鍵切回 401 出聲</string>
     <string name="dsp_ios_guide_body">1. iOS 捷徑自動化：新增個人自動化 -&gt; 當「CarPlay 車載」連線時 -&gt; 加入動作「設定播放目標」為後裝 DSP 藍牙。\n2. DSP 調音建議：優先用 ACC REM 喚醒（忌僅 SIG 感應）；自動切源 Hold 設為 1.5–2.0 s；原車雷達/警示聲道開 Mix 混疊；iPhone 端關閉內建 EQ。</string>
+    <string name="dsp_voice_key_bypass_hint">目前為 DSP 旁路模式（無 CarPlay 麥），請直接用手機語音或切回 401</string>
 </resources>

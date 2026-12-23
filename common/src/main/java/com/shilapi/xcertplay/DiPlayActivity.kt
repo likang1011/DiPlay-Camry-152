@@ -1005,7 +1005,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             )
             if (dspActive) {
                 card.addView(label(getString(R.string.dsp_anti_silence_hint), 13, WARNING).apply {
-                    setPadding(0, dp(8), 0, 0)
+                    setPadding(0, dp(CONTROL_GAP_DP), 0, 0)
                 })
             }
         }
@@ -1824,7 +1824,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                     ),
                     13,
                     MUTED,
-                ).apply { setPadding(0, dp(10), 0, 0) })
+                ).apply { setPadding(0, dp(SETTINGS_BLOCK_GAP_DP), 0, 0) })
             }
         }
         filteredSection(content, SettingsSection.AUTOMATIC_CONNECTION,
@@ -2140,6 +2140,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 AirPlayPersistence.loadCarBluetoothAudio(this)) {
                 AirPlayPersistence.saveCarBluetoothAudio(this, it)
                 reconnectIfRunning()
+                render()
             }
             if (AirPlayPersistence.shouldShowDspControls(this)) {
                 toggle(card, getString(R.string.settings_dsp_silent_hold_401), getString(R.string.settings_dsp_silent_hold_401_description),

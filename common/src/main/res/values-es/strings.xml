@@ -967,4 +967,9 @@
     <string name="diagnostics_audio_mode_car">Altavoces del coche</string>
     <string name="diagnostics_audio_stack_enabled">Habilitada</string>
     <string name="diagnostics_audio_stack_skipped">Omitida</string>
+    <string name="dsp_mode_capsule_401">Audio: Altavoces del coche (predeterminado)</string>
+    <string name="dsp_mode_capsule_bt">Audio: DSP externo / Bluetooth</string>
+    <string name="dsp_anti_silence_hint">El audio pasa por Bluetooth DSP. Si no hay sonido, comprueba la salida Bluetooth del iPhone.</string>
+    <string name="dsp_fallback_401_button">Volver a los altavoces del coche</string>
+    <string name="dsp_ios_guide_body">1. Atajos de iOS: Crea una automatización al conectar CarPlay -&gt; Definir destino de reproducción en tu Bluetooth DSP.\n2. Ajuste DSP: Usa encendido ACC REM (evita solo SIG), fija el retardo de cambio de fuente en 1,5-2,0 s y activa el modo Mix para avisos del coche.</string>
 </resources>

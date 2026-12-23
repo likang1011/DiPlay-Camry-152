@@ -1016,4 +1016,9 @@
     <string name="diagnostics_audio_mode_car">سماعات السيارة</string>
     <string name="diagnostics_audio_stack_enabled">مفعل</string>
     <string name="diagnostics_audio_stack_skipped">تم التخطي</string>
+    <string name="dsp_mode_capsule_401">الصوت: سماعات السيارة (افتراضي)</string>
+    <string name="dsp_mode_capsule_bt">الصوت: DSP خارجي / بلوتوث</string>
+    <string name="dsp_anti_silence_hint">يتم تمرير الصوت إلى بلوتوث DSP. إذا لم يوجد صوت، تحقق من مخرج بلوتوث iPhone.</string>
+    <string name="dsp_fallback_401_button">العودة إلى سماعات السيارة</string>
+    <string name="dsp_ios_guide_body">1. اختصارات iOS: أنشئ تحكمًا تلقائيًا عند اتصال CarPlay -&gt; تعيين وجهة التشغيل إلى بلوتوث DSP.\n2. ضبط DSP: استخدم تنبيه ACC REM وتجنب SIG فقط، واضبط تأخير تبديل المصدر على 1.5-2.0 ثانية، وفعّل وضع Mix لتنبيهات السيارة.</string>
 </resources>

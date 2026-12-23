@@ -1055,4 +1055,9 @@
     <string name="diagnostics_audio_mode_car">Araç hoparlörleri</string>
     <string name="diagnostics_audio_stack_enabled">Etkin</string>
     <string name="diagnostics_audio_stack_skipped">Atlandı</string>
+    <string name="dsp_mode_capsule_401">Ses: Araç Hoparlörleri (Varsayılan)</string>
+    <string name="dsp_mode_capsule_bt">Ses: Harici DSP / Bluetooth</string>
+    <string name="dsp_anti_silence_hint">Ses DSP Bluetooth’a yönlendiriliyor. Ses yoksa iPhone Bluetooth çıkışını kontrol edin.</string>
+    <string name="dsp_fallback_401_button">Araç hoparlörlerine dön</string>
+    <string name="dsp_ios_guide_body">1. iOS Kestirmeleri: CarPlay bağlandığında otomasyon oluşturun -&gt; Oynatma Hedefini DSP Bluetooth olarak ayarlayın.\n2. DSP Ayarı: ACC REM uyandırmayı kullanın (yalnızca SIG’den kaçının), kaynak geçiş Hold süresini 1,5–2,0 sn yapın ve fabrika uyarıları için Mix modunu açın.</string>
 </resources>

@@ -1063,4 +1063,9 @@
     <string name="diagnostics_audio_mode_car">차량 스피커</string>
     <string name="diagnostics_audio_stack_enabled">활성화됨</string>
     <string name="diagnostics_audio_stack_skipped">건너뜀</string>
+    <string name="dsp_mode_capsule_401">오디오: 차량 스피커(기본)</string>
+    <string name="dsp_mode_capsule_bt">오디오: 외부 DSP / 블루투스</string>
+    <string name="dsp_anti_silence_hint">오디오가 DSP 블루투스로 우회 중입니다. 무음이면 iPhone 블루투스 출력을 확인하세요.</string>
+    <string name="dsp_fallback_401_button">차량 스피커로 돌아가기</string>
+    <string name="dsp_ios_guide_body">1. iOS 단축어: CarPlay 연결 시 자동화 생성 -&gt; 재생 대상을 DSP 블루투스로 설정.\n2. DSP 설정: ACC REM 기동을 사용하고(SIG 단독 회피), 소스 전환 Hold를 1.5~2.0초로, 순정 경고음용 Mix 모드를 켜세요.</string>
 </resources>

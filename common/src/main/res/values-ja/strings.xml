@@ -1069,4 +1069,9 @@
     <string name="diagnostics_audio_mode_car">車両スピーカー</string>
     <string name="diagnostics_audio_stack_enabled">有効</string>
     <string name="diagnostics_audio_stack_skipped">スキップ</string>
+    <string name="dsp_mode_capsule_401">音声: 車両スピーカー（既定）</string>
+    <string name="dsp_mode_capsule_bt">音声: 外部 DSP / Bluetooth</string>
+    <string name="dsp_anti_silence_hint">音声は DSP Bluetooth に出力中です。無音の場合は iPhone の Bluetooth 出力先を確認してください。</string>
+    <string name="dsp_fallback_401_button">車両スピーカーに戻す</string>
+    <string name="dsp_ios_guide_body">1. iOS ショートカット: CarPlay 接続時のオートメーションを作成 -&gt; 再生先を DSP Bluetooth に設定。\n2. DSP 調整: ACC REM 起動を使用し（SIG のみは避ける）、ソース切替 Hold を 1.5〜2.0 秒に設定、純正警告音用に Mix モードを有効にしてください。</string>
 </resources>

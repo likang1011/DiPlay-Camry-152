@@ -979,4 +979,9 @@
     <string name="diagnostics_audio_mode_car">Динаміки авто</string>
     <string name="diagnostics_audio_stack_enabled">Увімкнено</string>
     <string name="diagnostics_audio_stack_skipped">Пропущено</string>
+    <string name="dsp_mode_capsule_401">Звук: Динаміки авто (типово)</string>
+    <string name="dsp_mode_capsule_bt">Звук: Зовнішній DSP / Bluetooth</string>
+    <string name="dsp_anti_silence_hint">Звук виводиться через Bluetooth DSP. Якщо тихо, перевірте вихід Bluetooth на iPhone.</string>
+    <string name="dsp_fallback_401_button">Повернутися до динаміків авто</string>
+    <string name="dsp_ios_guide_body">1. Швидкі команди iOS: створіть автоматизацію при підключенні CarPlay -&gt; Призначити відтворення на ваш Bluetooth DSP.\n2. Налаштування DSP: використовуйте пробудження ACC REM (уникайте лише SIG), затримку перемикання джерела 1,5–2,0 с та увімкніть режим Mix для штатних сигналів.</string>
 </resources>

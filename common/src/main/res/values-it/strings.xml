@@ -1057,4 +1057,9 @@
     <string name="diagnostics_audio_mode_car">Altoparlanti auto</string>
     <string name="diagnostics_audio_stack_enabled">Attivo</string>
     <string name="diagnostics_audio_stack_skipped">Saltato</string>
+    <string name="dsp_mode_capsule_401">Audio: Altoparlanti auto (predefinito)</string>
+    <string name="dsp_mode_capsule_bt">Audio: DSP esterno / Bluetooth</string>
+    <string name="dsp_anti_silence_hint">Audio indirizzato al Bluetooth DSP. Se non si sente, controlla l’uscita Bluetooth dell’iPhone.</string>
+    <string name="dsp_fallback_401_button">Torna agli altoparlanti dell’auto</string>
+    <string name="dsp_ios_guide_body">1. Comandi Rapidi iOS: Crea un’automazione alla connessione di CarPlay -&gt; Imposta destinazione di riproduzione sul tuo Bluetooth DSP.\n2. Taratura DSP: Usa attivazione ACC REM (evita solo SIG), imposta l’attesa cambio sorgente a 1,5-2,0 s e attiva la modalità Mix per gli avvisi dell’auto.</string>
 </resources>

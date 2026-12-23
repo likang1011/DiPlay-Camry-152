@@ -6,31 +6,121 @@ import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 
-/** The temporary profile belongs to Bluetooth bootstrap, not the Wi-Fi CarPlay session. */
+/** Owns the Pioneer serial connection used during Bluetooth bootstrap. */
 internal class PioneerSerialConnection(
     private val context: Context,
     private val adapter: PioneerAdapter,
     private val cancelled: AtomicBoolean,
     private val log: (String) -> Unit,
-    private val device: PairedDevice,
+    private var device: PairedDevice,
 ) : Closeable {
     private val adaptationAuthorized=com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled()
     private val binder=PioneerBinder(log)
     private val repair=PioneerCallbackRepair(context,cancelled,log)
-    private val journal=context.getSharedPreferences("pioneer-wireless-profile-rollback",Context.MODE_PRIVATE)
-    private val profileBootKey="boot:"+device.address
     private val serialJournal=context.getSharedPreferences("pioneer-wireless-serial-lease",Context.MODE_PRIVATE)
     private var owned=false
-    private var changedProfile=false
-    private var original: Int?=null
-    private var temporary: Int?=null
-    private var peerProfiles: Map<String,Int> = emptyMap()
     private var bootstrapReleased=false
     private var released=false
     private var closed=false
     private var stream: BlockingDuplexByteStream?=null
     private fun idle()=(0..8).all { binder.query(134,it)==listOf(0,0) }
     private fun selected(device: PairedDevice)=PioneerBlueforceNative.sameAddress(PioneerBlueforceNative.address(),device.address)
+
+    private data class ProfileChange(
+        val handle: Int,
+        val address: String,
+        val before: Int,
+        val after: Int,
+    )
+
+    private fun clearForeignAppleSerialProfiles(paired: List<PairedDevice>): List<ProfileChange> {
+        val changes = mutableListOf<ProfileChange>()
+        for (other in paired) {
+            if (PioneerBlueforceNative.sameAddress(other.address, device.address)) continue
+            val before = binder.output(81, other.handle)
+                ?: profileConflict("无法读取其他配对手机蓝牙配置")
+            if (PioneerAppleSerialProfilePolicy.hasAppleSerial(before)) {
+                changes += ProfileChange(other.handle, other.address, before,
+                    PioneerAppleSerialProfilePolicy.withoutAppleSerial(before))
+            }
+        }
+        if (changes.isEmpty()) {
+            log("其他配对手机无 Apple 串口候选")
+            return changes
+        }
+
+        if (!idle()) {
+            if (binder.stopCandidate() != listOf(0)) profileConflict("非目标手机 Apple 串口释放未受理")
+            waitFor("非目标手机 Apple 串口释放", 8000) { idle() }
+            if (!idle()) runCatching { repair.clearIdle() }
+                .onFailure { profileConflict("非目标手机 Apple 串口缓存清理失败：${it.cause ?: it}") }
+        }
+
+        for (change in changes) {
+            val other = paired.first { it.handle == change.handle && it.address == change.address }
+            val cleared = PioneerAppleSerialProfilePolicy.withoutAppleSerial(change.before)
+            log("清理非目标手机 Apple 串口：handle=${change.handle} profile=${change.before}->${cleared}")
+            if (!adapter.connectProfiles(other, cleared)) profileConflict("非目标手机 Apple 串口配置清除未受理")
+            waitFor("非目标手机 Apple 串口配置清除", 15_000) {
+                binder.output(81, other.handle) == cleared && adapter.query("isConnecting") == false
+            }
+            val readback = binder.output(81, other.handle)
+                ?: profileConflict("无法回读非目标手机蓝牙配置")
+            if (readback != cleared || PioneerAppleSerialProfilePolicy.hasAppleSerial(readback)) {
+                profileConflict("非目标手机仍保留 Apple 串口配置：handle=${change.handle} readback=$readback")
+            }
+        }
+
+        if (!idle()) {
+            if (binder.stopCandidate() != listOf(0)) profileConflict("清理配置后的非目标手机串口释放未受理")
+            waitFor("清理配置后的非目标手机串口释放", 10_000) { idle() }
+            if (!idle()) runCatching { repair.clearIdle() }
+                .onFailure { profileConflict("清理配置后的非目标手机串口缓存清理失败：${it.cause ?: it}") }
+        }
+        log("非目标手机 Apple 串口候选已清理：count=${changes.size}")
+        return changes
+    }
+
+    private fun ensureSelectedPhoneAppleSerial() {
+        val current = binder.output(81, device.handle)
+            ?: profileConflict("无法读取目标手机蓝牙配置")
+        if (PioneerAppleSerialProfilePolicy.hasAppleSerial(current)) return
+        check((binder.output(79, device.handle) ?: 0) and APPLE_SERIAL_PROFILE != 0) {
+            "目标不支持 0x80 配置位"
+        }
+        val requested = PioneerAppleSerialProfilePolicy.withoutAppleSerial(current) or APPLE_SERIAL_PROFILE
+        log("为所选 iPhone 启用 Apple 串口：原配置=$current 请求配置=$requested")
+        owned = true
+        check(adapter.connectProfiles(device, requested)) { "所选 iPhone 的 connectProfile 未受理" }
+        Thread.sleep(2_000)
+        waitFor("所选 iPhone 串口配置完成", 30_000) {
+            binder.output(81, device.handle) == requested && adapter.query("isConnecting") == false
+        }
+        if (!idle()) {
+            if (!selected(device)) log("配置阶段连接到了非所选手机；释放 Apple 串口")
+            check(binder.stopCandidate() == listOf(0)) { "配置阶段串口断开未受理" }
+            waitFor("配置阶段串口释放", 10_000) { idle() }
+        }
+        owned = false
+    }
+
+    private fun refreshStableDevice() {
+        val ready = PioneerBluetoothReadiness.awaitStable(
+            adapter,
+            device.address,
+            cancelled::get,
+            log,
+            timeoutMillis = 30_000L,
+        )
+        device = ready.device
+        log("目标手机连接稳定：kind=${ready.kind.name} profiles=${ready.profiles}")
+    }
+
+    private fun profileConflict(message: String): Nothing =
+        throw com.shilapi.xcertplay.network.WirelessStartupException(
+            com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT,
+            message,
+        )
     fun connect(): BlockingDuplexByteStream {
         PioneerBlueforceNative.configure(context,log)
         PioneerBlueforceNative.verifyRuntime()
@@ -40,74 +130,14 @@ internal class PioneerSerialConnection(
         try {
             check(idle()) { "存在占用串口；仅允许从全部端口空闲开始" }
             val paired = adapter.paired()
-            check(paired.any { it.handle == device.handle && it.address == device.address }) { "目标配对已变化" }
-            original = binder.output(81, device.handle) ?: error("无法读取目标配置")
-            peerProfiles=PioneerProfilePeers.read(binder,device.address)
-            // VALIDATION BUILD: old rollback journals are ignored and left untouched.
-            // The following recovery block is intentionally disabled.
-            /*
-            if(journal.contains(device.address)) {
-                val saved=journal.getInt(device.address,-1)
-                when(PioneerProfileRecovery.decide(saved,checkNotNull(original),
-                    journal.getString(profileBootKey,null),PioneerCallbackRepair.boot(),paired.size,
-                    PioneerProfilePeers.recordedMatches(journal,device.address,peerProfiles) &&
-                        PioneerProfilePeers.compatible(peerProfiles,saved or 128))) {
-                    PioneerProfileRecovery.Action.RESTORE_SAVED -> {
-                        if(original!=saved) {
-                            PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-                            PioneerProfilePeers.requireCompatible(peerProfiles,saved)
-                            check(adapter.connectProfiles(device,saved)) { "Previous Pioneer profile restore rejected" }
-                            waitFor("Previous Pioneer profile recovery",10000) { binder.output(81,device.handle)==saved }
-                            original=saved
-                        }
-                    }
-                    PioneerProfileRecovery.Action.ADOPT_CURRENT ->
-                        log("Retired stale profile rollback: saved=$saved current=$original; idle ports verified, current OEM profile preserved")
-                    PioneerProfileRecovery.Action.BLOCK -> throw com.shilapi.xcertplay.network.WirelessStartupException(
-                        com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT,
-                        "车机蓝牙配置发生变化，无法安全恢复；请检查原厂蓝牙设置后重试")
-                }
-                check(journal.edit().remove(device.address).remove(profileBootKey).remove("peers:"+device.address).commit())
+            check(paired.any { PioneerBlueforceNative.sameAddress(it.address, device.address) }) {
+                "目标配对已变化"
             }
-            */
-            if (original!! and 128 == 0) {
-                // Firmware removes overlapping profile bits on peers; verify disjointness
-                // before writing and preserve every peer configuration verbatim.
-                PioneerProfilePeers.requireCompatible(peerProfiles,original!! or 128)
-                log("Pioneer profile peer guard verified pairedCount=${paired.size} peerProfiles=${peerProfiles.values}")
-                check(original!! and 0xff.inv() == 0) { "配置含未知位，不能无损恢复" }
-                check((binder.output(79, device.handle) ?: 0) and 128 != 0) { "目标不支持 0x80 配置位" }
-                temporary = original!! or 128
-                if (temporary != original) {
-                    // VALIDATION BUILD: do not write a rollback journal, and do not restore later.
-                    // check(PioneerProfilePeers.save(journal.edit(),device.address,peerProfiles)
-                    //     .putInt(device.address,checkNotNull(original)).putString(profileBootKey,PioneerCallbackRepair.boot()).commit()) { "无法保存原配置，未执行变更" }
-                    // changedProfile = true
-                    log("临时 connectProfile mask=$temporary；原配置=$original。此操作会触发连接状态机")
-                    owned = true
-                    PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-                    check(adapter.connectProfiles(device, checkNotNull(temporary))) { "connectProfile 未受理；将回读并尝试恢复" }
-                    Thread.sleep(2000)
-                    waitFor("临时配置完成", 30000) {
-                        binder.output(81, device.handle) == temporary && adapter.query("isConnecting") == false
-                    }
-                    // Preparation may have used a nonzero UUID index. Never feed iAP2
-                    // into that connection; explicitly disconnect and request index0 next.
-                    if (!idle()) {
-                        check(selected(device)) { "临时连接不是所选目标；停止，不接管其他连接" }
-                        log("清理配置状态机产生的 Apple 端口；后续明确用 index0/iAP2 UUID")
-                        check(binder.stopCandidate() == listOf(0)) { "临时连接断开未受理" }
-                        waitFor("临时端口释放", 10000) { idle() }
-                    }
-                    owned = false
-                }
-            }
-            PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-            val mask = binder.output(81, device.handle) ?: error("配置回读失败")
-            check(mask and 0xf0 != 0) { "目标没有串口配置位；使用单设备临时配置测试" }
-            check(paired.filter { it.handle != device.handle }.all {
-                (binder.output(81, it.handle) ?: error("其他设备配置未知")) and 0xf0 == 0
-            }) { "存在其他串口候选，无法保证 index0 选中目标" }
+            clearForeignAppleSerialProfiles(paired)
+            check(idle()) { "清理非目标手机 Apple 串口后 index0 仍被占用" }
+            refreshStableDevice()
+            ensureSelectedPhoneAppleSerial()
+            refreshStableDevice()
             check(adapter.query("getSppEnableApple") == true) { "系统 Apple 串口开关关闭；未修改全局开关" }
             check(idle()) { "连接前串口已被占用" }
             check(!cancelled.get()) { "测试已停止" }
@@ -116,18 +146,49 @@ internal class PioneerSerialConnection(
             check(PioneerBlueforceNative.open() == "OK") { "连接前重新注册失败" }
             owned = true // Even a timed-out/rejected IPC may have changed the server.
             check(binder.startCandidate() == listOf(0)) { "index0 连接未受理；-109 表示选择阶段没有目标" }
-            val cacheReady = runCatching {
+            var cacheReady = runCatching {
                 waitFor("index0 连接", 20000) { binder.query(134, 0) == listOf(0, 1) }
             }
             if (cancelled.get()) error("测试已停止")
-            val audited = repair.audit()
-            val port = audited.ports.single { it.index == 0 }
-            check(audited.registered && port.connected && port.lowerStatus == 0 &&
-                PioneerBlueforceNative.sameAddress(port.address,device.address)) {
-                "index0 底层连接未确认：cache=${port.cached} native=${port.connected}/${port.lowerStatus} target=${port.address}；${cacheReady.exceptionOrNull()?.message}"
+            val addressWaitEnd = SystemClock.elapsedRealtime() + 3_000
+            while (binder.query(134, 0) != listOf(0, 0) && SystemClock.elapsedRealtime() < addressWaitEnd) {
+                Thread.sleep(250)
             }
-            check(port.uuid.replace("-", "").equals("00000000DECAFADEDECADEAFDECACAFE",true)) {
-                "底层串口 UUID 不符：${port.uuid}；禁止发送"
+            var audited: PioneerCallbackRepair.Result? = runCatching { repair.audit() }.getOrNull()
+            var port = audited?.ports?.firstOrNull { it.index == 0 }
+            val foreignByPort = port != null && port.connected &&
+                !PioneerBlueforceNative.sameAddress(port.address, device.address)
+            val foreignByHost = !selected(device) && binder.query(134, 0) != listOf(0, 0)
+            if (foreignByPort || foreignByHost) {
+                if (port != null && !PioneerSerialOwnership.isAppleCandidate(port.uuid, port.index)) {
+                    error("index0 不是 Apple 串口：uuid=${port.uuid}；禁止断开")
+                }
+                log("index0 连接到了非所选手机；释放 Apple 串口后重新连接")
+                check(binder.stopCandidate() == listOf(0)) { "非所选手机 index0 串口断开未受理" }
+                waitFor("非所选手机 index0 串口释放", 8000) { binder.query(134, 0) == listOf(0, 0) }
+                if (!idle()) repair.clearIdle()
+                clearForeignAppleSerialProfiles(adapter.paired())
+                check(idle()) { "重新清理非目标手机 Apple 串口后 index0 仍被占用" }
+                refreshStableDevice()
+                ensureSelectedPhoneAppleSerial()
+                refreshStableDevice()
+                owned = true
+                check(binder.startCandidate() == listOf(0)) { "index0 重连未受理" }
+                cacheReady = runCatching {
+                    waitFor("index0 重连", 20000) { binder.query(134, 0) == listOf(0, 1) }
+                }
+                if (cancelled.get()) error("测试已停止")
+                audited = repair.audit()
+                port = audited.ports.single { it.index == 0 }
+            }
+            val confirmed = checkNotNull(audited) { "index0 串口审计不可用" }
+            val confirmedPort = checkNotNull(port) { "index0 串口审计缺少 port0" }
+            check(confirmed.registered && confirmedPort.connected && confirmedPort.lowerStatus == 0 &&
+                PioneerBlueforceNative.sameAddress(confirmedPort.address,device.address)) {
+                "index0 底层连接未确认：cache=${confirmedPort.cached} native=${confirmedPort.connected}/${confirmedPort.lowerStatus} target=${confirmedPort.address}；${cacheReady.exceptionOrNull()?.message}"
+            }
+            check(PioneerSerialOwnership.isAppleCandidate(confirmedPort.uuid, confirmedPort.index)) {
+                "底层串口 UUID 不符：${confirmedPort.uuid}；禁止发送"
             }
             if (cacheReady.isFailure) log("上层状态未更新；已核对底层目标、UUID、连接标志。继续一次真实 iAP2 验证，不把该状态当作成功")
             check(selected(device)) { "串口地址与所选 iPhone 不符，禁止发送" }
@@ -146,18 +207,28 @@ internal class PioneerSerialConnection(
         released=!owned
         try {
             if(owned) {
-                var port=cleanupRepair.audit().ports.single { it.index==0 }
-                if(port.connected || port.lowerStatus!=0) {
-                    check(PioneerSerialOwnership.matchesPort(device.address,port.address,port.uuid,port.index)) {
+                val audited = runCatching { cleanupRepair.audit() }.getOrNull()
+                val port = audited?.ports?.firstOrNull { it.index == 0 }
+                if(port != null && (port.connected || port.lowerStatus!=0)) {
+                    val sameOwner = PioneerSerialOwnership.matchesPort(device.address,port.address,port.uuid,port.index)
+                    val foreignAppleCandidate = PioneerSerialOwnership.isAppleCandidate(port.uuid, port.index)
+                    check(sameOwner || foreignAppleCandidate) {
                         "Pioneer port identity changed; not disconnecting"
                     }
+                    if (!sameOwner) log("关闭阶段释放非所选手机/旧连接的 index0 Apple 串口")
                     check(binder.stopCandidate()==listOf(0)) { "Pioneer disconnect rejected" }
                     waitFor("Pioneer native disconnect",8000,true) {
-                        port=cleanupRepair.audit().ports.single { it.index==0 }
-                        !port.connected && port.lowerStatus==0
+                        binder.query(134,0)==listOf(0,0)
+                    }
+                } else if (port == null && binder.query(134,0)!=listOf(0,0)) {
+                    log("串口审计不可用，直接释放 index0 Apple 串口")
+                    check(binder.stopCandidate()==listOf(0)) { "Pioneer disconnect rejected" }
+                    waitFor("Pioneer native disconnect",8000,true) {
+                        binder.query(134,0)==listOf(0,0)
                     }
                 }
-                if(!idle()) cleanupRepair.clearIdle()
+                if(!idle()) runCatching { cleanupRepair.clearIdle() }
+                    .onFailure { log("清理残留缓存失败：${it.cause ?: it}") }
                 waitFor("Pioneer disconnect",8000,true) { idle() }
             }
             released=idle() && adapter.query("isConnecting")==false
@@ -165,30 +236,7 @@ internal class PioneerSerialConnection(
             check(serialJournal.edit().remove("phone").commit()) { "Cannot retire serial ownership" }
             bootstrapReleased=true
         } finally { PioneerBlueforceNative.close() }
-        // VALIDATION BUILD: leave the serial profile enabled. The OEM Bluetooth
-        // music/phone paths have been observed to keep working, and restoring here is
-        // what leaves a stale rollback journal behind on an unclean shutdown.
-        // restoreProfile()
     }
-    // VALIDATION BUILD: restoreProfile() disabled;
-    //     private fun restoreProfile() {
-    //         if(!changedProfile)return
-    //         check(released) { "Pioneer release unconfirmed; profile rollback retained" }
-    //         val now=binder.output(81,device.handle)
-    //         if(now!=temporary && now!=original) throw com.shilapi.xcertplay.network.WirelessStartupException(
-    //             com.shilapi.xcertplay.network.WirelessStartupFailure.BLUETOOTH_CONFIGURATION_CONFLICT,
-    //             "车机蓝牙配置发生变化，已保留恢复记录；请检查原厂蓝牙设置后重试")
-    //         PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-    //         PioneerProfilePeers.requireCompatible(peerProfiles,checkNotNull(original))
-    //         if(now!=original) {
-    //             check(adapter.connectProfiles(device,checkNotNull(original)))
-    //             waitFor("Pioneer profile restore",10000,true) { binder.output(81,device.handle)==original && adapter.query("isConnecting")==false }
-    //         }
-    //         PioneerProfilePeers.requireUnchanged(binder,device.address,peerProfiles)
-    //         check(journal.edit().remove(device.address).remove(profileBootKey).remove("peers:"+device.address).commit())
-    //         changedProfile=false
-    //         log("Pioneer Bluetooth bootstrap profile restored; Wi-Fi session independent")
-    //     }
     @Synchronized override fun close() {
         if(closed)return
         try {
@@ -204,5 +252,9 @@ internal class PioneerSerialConnection(
             check(SystemClock.elapsedRealtime()<end) { "$description timed out" }
             Thread.sleep(250)
         }
+    }
+
+    private companion object {
+        const val APPLE_SERIAL_PROFILE = 0x80
     }
 }

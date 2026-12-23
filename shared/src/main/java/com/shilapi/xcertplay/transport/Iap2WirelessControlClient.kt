@@ -218,6 +218,10 @@ class Iap2WirelessControlClient(
                         location.handle(incoming, ::sendControl)
                     }
 
+                    Iap2DeviceTime.DEVICE_TIME_UPDATE -> {
+                        Iap2DeviceTime.recordFrame(incoming, onProgress)
+                    }
+
                     else -> {
                         rxLog.line(incoming.messageId)?.let(onProgress)
                         onIncoming(incoming)

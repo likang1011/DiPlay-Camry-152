@@ -84,6 +84,7 @@ object AirPlayPersistence {
     private const val KEY_CALL_AT_CALL_RATE = "call_at_call_rate"
     private const val KEY_CAR_BLUETOOTH_AUDIO = "car_bluetooth_audio"
     private const val KEY_DSP_SILENT_HOLD_401 = "camry_dsp_silent_hold_401"
+    private const val KEY_DEVICE_AUDIO_MODE_PREFIX = "camry_audio_mode_device_"
     private const val KEY_CALL_ECHO_CANCELLATION = "call_echo_cancellation"
     private const val KEY_CALL_VOICE_FILTER = "call_voice_filter"
     private const val KEY_CALL_SPEAKERPHONE = "call_speakerphone"
@@ -778,12 +779,34 @@ object AirPlayPersistence {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DSP_SILENT_HOLD_401, enabled).apply()
     }
 
-    fun loadCamryAudioMode(context: Context): com.shilapi.xcertplay.media.CamryAudioMode =
-        if (loadCarBluetoothAudio(context)) com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
+    fun loadCamryAudioMode(
+        context: Context,
+        deviceKey: String? = DiPlayPreferences.phoneAddress(context),
+    ): com.shilapi.xcertplay.media.CamryAudioMode {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val normalizedKey = deviceKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedKey != null) {
+            val saved = prefs.getString(KEY_DEVICE_AUDIO_MODE_PREFIX + normalizedKey, null)
+            if (saved != null) {
+                return com.shilapi.xcertplay.media.CamryAudioMode.fromKey(saved)
+            }
+        }
+        return if (loadCarBluetoothAudio(context)) com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
         else com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401
+    }
 
-    fun saveCamryAudioMode(context: Context, mode: com.shilapi.xcertplay.media.CamryAudioMode) {
+    fun saveCamryAudioMode(
+        context: Context,
+        mode: com.shilapi.xcertplay.media.CamryAudioMode,
+        deviceKey: String? = DiPlayPreferences.phoneAddress(context),
+    ) {
         saveCarBluetoothAudio(context, mode == com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH)
+        val normalizedKey = deviceKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedKey != null) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_DEVICE_AUDIO_MODE_PREFIX + normalizedKey, mode.key)
+                .apply()
+        }
     }
 
     fun loadCamryAudioPlan(context: Context): com.shilapi.xcertplay.media.CamryAudioPipelinePlan =

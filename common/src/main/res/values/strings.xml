@@ -1067,4 +1067,5 @@
     <string name="dsp_anti_silence_hint">Audio bypasses to DSP Bluetooth. If silent, check iPhone Bluetooth output.</string>
     <string name="dsp_fallback_401_button">Switch back to 401 audio</string>
     <string name="dsp_ios_guide_body">1. iOS Shortcuts: Create an Automation triggered by CarPlay Connect -&gt; Set Playback Destination to your DSP Bluetooth.\n2. DSP Tuning: Use ACC REM wake-up (avoid SIG-only), set source switch Hold to 1.5-2.0 s, and enable Mix mode for factory chimes/radar.</string>
+    <string name="dsp_voice_key_bypass_hint">DSP bypass mode (no CarPlay mic): use phone voice or switch to 401.</string>
 </resources>

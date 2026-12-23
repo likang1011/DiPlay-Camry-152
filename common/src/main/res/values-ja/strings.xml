@@ -1057,8 +1057,16 @@
     <string name="cluster_projection_shape_description">小画面ではメーター本来の車速や状態表示が地図の横に残ります。全画面では地図がメーター全体を覆います。CarPlayの地図が表示されるとDiPlayがこの形態を設定するため、クルマ側で選んだナビモードは上書きされます。車載機のネットワークADBが必要です。</string>
     <string name="settings_cluster_speedometer_album_color">速度計の背景にアルバムの色を使用</string>
     <string name="settings_cluster_speedometer_album_color_description">アルバムの枠の色に滑らかに切り替わります。選択した不透明度は維持されます。</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
-    <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
-    <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
+    <string name="settings_dsp_silent_hold_401">DSP モードで車両メディアチャンネルを無音保持</string>
+    <string name="settings_dsp_silent_hold_401_description">DSP Bluetooth モードでヘッドユニットのメディア枠を無音保持し、メーター曲名表示やステアリングスイッチを有効に保ちます。次回の CarPlay 接続時に適用されます。</string>
+    <string name="settings_dsp_ios_guide">DSP Bluetooth と iOS ショートカットガイド</string>
+    <string name="settings_dsp_ios_guide_description">音声自動ルーティングと設定のヒント</string>
+    <string name="dsp_voice_key_bypass_hint">DSP バイパスモード（CarPlay マイク無効）：iPhone の音声操作を使うか車両スピーカーに戻してください。</string>
+    <string name="settings_limit_control_connections">AirPlay 制御接続数を制限（実験的機能）</string>
+    <string name="settings_limit_control_connections_description">待機中の AirPlay 制御ソケットを制限し、未ペアリングの接続をタイムアウトで閉じます。既定はオフで次回接続時に適用されます。</string>
+    <string name="diagnostics_audio_pipeline_status">音声経路: %1$s | 音声スタック=%2$s | 無音保持=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">外部 DSP / Bluetooth</string>
+    <string name="diagnostics_audio_mode_car">車両スピーカー</string>
+    <string name="diagnostics_audio_stack_enabled">有効</string>
+    <string name="diagnostics_audio_stack_skipped">スキップ</string>
 </resources>

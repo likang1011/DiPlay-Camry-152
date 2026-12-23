@@ -82,9 +82,11 @@ object AirPlayPersistence {
     private const val KEY_MAIN_BUFFERED_AUDIO = "main_buffered_audio"
     private const val KEY_SPEECH_WITHOUT_8_16_KHZ = "speech_without_8_16_khz"
     private const val KEY_CALL_AT_CALL_RATE = "call_at_call_rate"
+    private const val KEY_LIMIT_CONTROL_CONNECTIONS = "limit_control_connections"
     private const val KEY_CAR_BLUETOOTH_AUDIO = "car_bluetooth_audio"
     private const val KEY_DSP_SILENT_HOLD_401 = "camry_dsp_silent_hold_401"
     private const val KEY_DEVICE_AUDIO_MODE_PREFIX = "camry_audio_mode_device_"
+    private const val KEY_DSP_CONTROLS_UNLOCKED = "camry_dsp_controls_unlocked"
     private const val KEY_CALL_ECHO_CANCELLATION = "call_echo_cancellation"
     private const val KEY_CALL_VOICE_FILTER = "call_voice_filter"
     private const val KEY_CALL_SPEAKERPHONE = "call_speakerphone"
@@ -768,8 +770,16 @@ object AirPlayPersistence {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CAR_BLUETOOTH_AUDIO, false)
 
     fun saveCarBluetoothAudio(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CAR_BLUETOOTH_AUDIO, enabled).apply()
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_CAR_BLUETOOTH_AUDIO, enabled)
+        if (enabled) editor.putBoolean(KEY_DSP_CONTROLS_UNLOCKED, true)
+        editor.apply()
     }
+
+    /** True once the user has enabled external DSP/Bluetooth audio bypass, so generic non-DSP cars stay clean. */
+    fun shouldShowDspControls(context: Context): Boolean =
+        loadCamryAudioMode(context) == com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH ||
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DSP_CONTROLS_UNLOCKED, false)
 
     /** Silently hold Pioneer 401 media slot in DSP bypass mode so cluster IQT metadata and wheel keys stay active. */
     fun loadDspSilentHold401(context: Context): Boolean =
@@ -777,6 +787,14 @@ object AirPlayPersistence {
 
     fun saveDspSilentHold401(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DSP_SILENT_HOLD_401, enabled).apply()
+    }
+
+    fun loadLimitControlConnections(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LIMIT_CONTROL_CONNECTIONS, false)
+
+    fun saveLimitControlConnections(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_LIMIT_CONTROL_CONNECTIONS, enabled).apply()
     }
 
     fun loadCamryAudioMode(

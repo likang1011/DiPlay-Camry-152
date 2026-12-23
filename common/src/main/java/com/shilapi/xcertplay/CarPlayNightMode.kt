@@ -86,6 +86,11 @@ internal class CarPlayNightModeController(
             applySchedule()
         }
     }
+    private val wallClockListener: () -> Unit = {
+        if (resumed && mode == CarPlayNightMode.SCHEDULE) {
+            scheduler.postDelayed(scheduleTick, 0L)
+        }
+    }
 
     fun configure(
         mode: CarPlayNightMode,
@@ -122,6 +127,9 @@ internal class CarPlayNightModeController(
     }
 
     private fun applyMode() {
+        if (mode == CarPlayNightMode.SCHEDULE && resumed) {
+            com.shilapi.xcertplay.airplay.TrustedWallClock.addListener(wallClockListener)
+        }
         when (mode) {
             CarPlayNightMode.SYSTEM -> applyNight(systemNight)
             CarPlayNightMode.DAY -> applyNight(false)
@@ -160,6 +168,7 @@ internal class CarPlayNightModeController(
     }
 
     private fun stopListening() {
+        com.shilapi.xcertplay.airplay.TrustedWallClock.removeListener(wallClockListener)
         if (listening) light.stop()
         listening = false
         cancelPending()

@@ -119,6 +119,7 @@ internal enum class SettingsSection {
     AUTOMATIC_CONNECTION,
     USB_CONNECTION,
     BYD_ADB,
+    EXPERIMENTAL_CONNECTION,
     DISPLAY_AND_PERFORMANCE,
     EXPERIMENTAL_DISPLAY,
     ADVANCED_MEDIA,
@@ -158,6 +159,7 @@ internal object SettingsInformationArchitecture {
         SettingsCategory.ADVANCED to setOf(
             SettingsSection.CLUSTER_MAP,
             SettingsSection.LAUNCHER_BUBBLE,
+            SettingsSection.EXPERIMENTAL_CONNECTION,
             SettingsSection.EXPERIMENTAL_DISPLAY,
             SettingsSection.ADVANCED_MEDIA,
             SettingsSection.NAVIGATION_WHEEL,
@@ -982,28 +984,30 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             homeLastProblem = label("", 15, MUTED).apply { setPadding(0, dp(14), 0, 0) }.also(card::addView)
         }
         card.addView(homeButton(getString(R.string.choose_iphone), false) { choosePhone() }, matchButton(if (compact) CONTROL_GAP_DP else 16, if (compact) 46 else 56))
-        val audioMode = AirPlayPersistence.loadCamryAudioMode(this)
-        val dspActive = audioMode == com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
-        card.addView(
-            homeButton(
-                getString(if (dspActive) R.string.dsp_mode_capsule_bt else R.string.dsp_mode_capsule_401),
-                false,
-            ) {
-                val nextMode = if (dspActive) {
-                    com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401
-                } else {
-                    com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
-                }
-                AirPlayPersistence.saveCamryAudioMode(this, nextMode)
-                reconnectIfRunning()
-                render()
-            },
-            matchButton(CONTROL_GAP_DP, if (compact) 46 else 52),
-        )
-        if (dspActive) {
-            card.addView(label(getString(R.string.dsp_anti_silence_hint), 13, WARNING).apply {
-                setPadding(0, dp(8), 0, 0)
-            })
+        if (AirPlayPersistence.shouldShowDspControls(this)) {
+            val audioMode = AirPlayPersistence.loadCamryAudioMode(this)
+            val dspActive = audioMode == com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
+            card.addView(
+                homeButton(
+                    getString(if (dspActive) R.string.dsp_mode_capsule_bt else R.string.dsp_mode_capsule_401),
+                    false,
+                ) {
+                    val nextMode = if (dspActive) {
+                        com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401
+                    } else {
+                        com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
+                    }
+                    AirPlayPersistence.saveCamryAudioMode(this, nextMode)
+                    reconnectIfRunning()
+                    render()
+                },
+                matchButton(CONTROL_GAP_DP, if (compact) 46 else 52),
+            )
+            if (dspActive) {
+                card.addView(label(getString(R.string.dsp_anti_silence_hint), 13, WARNING).apply {
+                    setPadding(0, dp(8), 0, 0)
+                })
+            }
         }
         disconnectButton = homeButton(getString(R.string.disconnect), false) {
             disconnectButton?.isEnabled = false
@@ -1802,11 +1806,26 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
             toggle(card, getString(R.string.settings_fps_counter), getString(R.string.settings_fps_counter_description),
                 AirPlayPersistence.loadFpsCounter(this)) { AirPlayPersistence.saveFpsCounter(this, it) }
             val audioPlan = AirPlayPersistence.loadCamryAudioPlan(this)
-            card.addView(label(
-                "DSP 音频链路快照：模式=${audioPlan.mode.key} | disableAudio=${audioPlan.disableAudioOutput} | displayOnly=${audioPlan.displayOnlyMediaSession} | 音频栈=${if (audioPlan.initializeAudioStack) "已启用" else "已跳过(零开销)"} | 401静音占位=${audioPlan.silentHold401Slot}",
-                13,
-                MUTED,
-            ).apply { setPadding(0, dp(10), 0, 0) })
+            if (AirPlayPersistence.shouldShowDspControls(this)) {
+                val modeLabel = getString(
+                    if (audioPlan.disableAudioOutput) R.string.diagnostics_audio_mode_dsp
+                    else R.string.diagnostics_audio_mode_car,
+                )
+                val stackLabel = getString(
+                    if (audioPlan.initializeAudioStack) R.string.diagnostics_audio_stack_enabled
+                    else R.string.diagnostics_audio_stack_skipped,
+                )
+                card.addView(label(
+                    getString(
+                        R.string.diagnostics_audio_pipeline_status,
+                        modeLabel,
+                        stackLabel,
+                        audioPlan.silentHold401Slot.toString(),
+                    ),
+                    13,
+                    MUTED,
+                ).apply { setPadding(0, dp(10), 0, 0) })
+            }
         }
         filteredSection(content, SettingsSection.AUTOMATIC_CONNECTION,
             getString(R.string.automatic_connection), R.drawable.ic_dp_automation) { card ->
@@ -1976,6 +1995,15 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 render()
             }
         }
+        filteredSection(content, SettingsSection.EXPERIMENTAL_CONNECTION,
+            getString(R.string.connection), R.drawable.ic_dp_connection) { card ->
+            toggle(card, getString(R.string.settings_limit_control_connections),
+                getString(R.string.settings_limit_control_connections_description),
+                AirPlayPersistence.loadLimitControlConnections(this)) {
+                AirPlayPersistence.saveLimitControlConnections(this, it)
+                markReconnectNeeded()
+            }
+        }
         filteredSection(content, SettingsSection.EXPERIMENTAL_DISPLAY,
             getString(R.string.settings_experimental_display), R.drawable.ic_dp_display) { card ->
             toggle(card, getString(R.string.settings_harman_fullscreen_experimental),
@@ -2113,18 +2141,20 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
                 AirPlayPersistence.saveCarBluetoothAudio(this, it)
                 reconnectIfRunning()
             }
-            toggle(card, getString(R.string.settings_dsp_silent_hold_401), getString(R.string.settings_dsp_silent_hold_401_description),
-                AirPlayPersistence.loadDspSilentHold401(this)) {
-                AirPlayPersistence.saveDspSilentHold401(this, it)
-                markReconnectNeeded()
+            if (AirPlayPersistence.shouldShowDspControls(this)) {
+                toggle(card, getString(R.string.settings_dsp_silent_hold_401), getString(R.string.settings_dsp_silent_hold_401_description),
+                    AirPlayPersistence.loadDspSilentHold401(this)) {
+                    AirPlayPersistence.saveDspSilentHold401(this, it)
+                    markReconnectNeeded()
+                }
+                card.addView(button("${getString(R.string.settings_dsp_ios_guide)} · ${getString(R.string.settings_dsp_ios_guide_description)}", false) {
+                    AlertDialog.Builder(this)
+                        .setTitle(R.string.settings_dsp_ios_guide)
+                        .setMessage(R.string.dsp_ios_guide_body)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                })
             }
-            card.addView(button("${getString(R.string.settings_dsp_ios_guide)} · ${getString(R.string.settings_dsp_ios_guide_description)}", false) {
-                AlertDialog.Builder(this)
-                    .setTitle(R.string.settings_dsp_ios_guide)
-                    .setMessage(R.string.dsp_ios_guide_body)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
-            })
         }
         filteredSection(content, SettingsSection.CAR_BUTTON,
             getString(R.string.car_button_in_carplay), R.drawable.ic_dp_car) { card -> carButtonCard = card; carButtonControls(card) }

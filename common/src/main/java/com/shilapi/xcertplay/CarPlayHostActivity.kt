@@ -3361,61 +3361,63 @@ open class CarPlayHostActivity : ComponentActivity() {
         gestureButton.text = settingsGestureButtonText()
         pageFor("vehicle").addView(gestureButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
-        val currentAudioPlan = AirPlayPersistence.loadCamryAudioPlan(this)
-        val dspModeToggleButton = DiPlayButton(this).apply {
-            text = getString(
-                if (currentAudioPlan.disableAudioOutput) R.string.dsp_mode_capsule_bt
-                else R.string.dsp_mode_capsule_401,
-            )
-            textSize = 16f
-            minHeight = dp(52)
-            style(DiPlayButtonKind.SECONDARY, overlayPalette, overlay = true)
-            setOnClickListener {
-                val nextMode = if (AirPlayPersistence.loadCamryAudioMode(this@CarPlayHostActivity) ==
-                    com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
-                ) {
-                    com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401
-                } else {
-                    com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
-                }
-                AirPlayPersistence.saveCamryAudioMode(this@CarPlayHostActivity, nextMode)
-                finishSettingsMenu("Camry audio mode switched to ${nextMode.key}", reconnect = true)
-            }
-        }
-        content.addView(
-            dspModeToggleButton,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(12) },
-        )
-        if (currentAudioPlan.disableAudioOutput) {
-            content.addView(
-                menuText(getString(R.string.dsp_anti_silence_hint), 14f, MENU_SECONDARY),
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(8) },
-            )
-            content.addView(
-                DiPlayButton(this).apply {
-                    text = getString(R.string.dsp_fallback_401_button)
-                    textSize = 16f
-                    minHeight = dp(52)
-                    style(DiPlayButtonKind.PRIMARY, overlayPalette, overlay = true)
-                    setOnClickListener {
-                        AirPlayPersistence.saveCamryAudioMode(
-                            this@CarPlayHostActivity,
-                            com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401,
-                        )
-                        finishSettingsMenu("DSP fallback to 401 mode", reconnect = true)
+        if (AirPlayPersistence.shouldShowDspControls(this)) {
+            val currentAudioPlan = AirPlayPersistence.loadCamryAudioPlan(this)
+            val dspModeToggleButton = DiPlayButton(this).apply {
+                text = getString(
+                    if (currentAudioPlan.disableAudioOutput) R.string.dsp_mode_capsule_bt
+                    else R.string.dsp_mode_capsule_401,
+                )
+                textSize = 16f
+                minHeight = dp(52)
+                style(DiPlayButtonKind.SECONDARY, overlayPalette, overlay = true)
+                setOnClickListener {
+                    val nextMode = if (AirPlayPersistence.loadCamryAudioMode(this@CarPlayHostActivity) ==
+                        com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
+                    ) {
+                        com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401
+                    } else {
+                        com.shilapi.xcertplay.media.CamryAudioMode.HIFI_DSP_BLUETOOTH
                     }
-                },
+                    AirPlayPersistence.saveCamryAudioMode(this@CarPlayHostActivity, nextMode)
+                    finishSettingsMenu("Audio mode switched to ${nextMode.key}", reconnect = true)
+                }
+            }
+            content.addView(
+                dspModeToggleButton,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(8) },
+                ).apply { topMargin = dp(12) },
             )
+            if (currentAudioPlan.disableAudioOutput) {
+                content.addView(
+                    menuText(getString(R.string.dsp_anti_silence_hint), 14f, MENU_SECONDARY),
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(8) },
+                )
+                content.addView(
+                    DiPlayButton(this).apply {
+                        text = getString(R.string.dsp_fallback_401_button)
+                        textSize = 16f
+                        minHeight = dp(52)
+                        style(DiPlayButtonKind.PRIMARY, overlayPalette, overlay = true)
+                        setOnClickListener {
+                            AirPlayPersistence.saveCamryAudioMode(
+                                this@CarPlayHostActivity,
+                                com.shilapi.xcertplay.media.CamryAudioMode.HEAD_UNIT_401,
+                            )
+                            finishSettingsMenu("Audio fallback to head-unit speaker mode", reconnect = true)
+                        }
+                    },
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(8) },
+                )
+            }
         }
 
         val openDiPlaySettingsButton = DiPlayButton(this).apply {
@@ -5234,6 +5236,8 @@ open class CarPlayHostActivity : ComponentActivity() {
             logCarBluetoothAudio()
             appendLog("Camry audio plan: mode=${audioPlan.mode.key} silentHold401=${audioPlan.silentHold401Slot} hfp=${audioPlan.callsUseCarBluetoothHfp}")
         }
+        val limitControlConnections = AirPlayPersistence.loadLimitControlConnections(this)
+        if (limitControlConnections) appendLog("AirPlay connection limits: on (limit_control_connections=true)")
         return AirPlayConfig(
             deviceName = "DiPlay",
             deviceId = DiPlayBootstrap.deviceId(airPlayIdentity),
@@ -5254,6 +5258,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             speechWithout8And16Khz = AirPlayPersistence.loadSpeechWithout8And16Khz(this),
             callAtCallRate = AirPlayPersistence.loadCallAtCallRate(this),
             disableAudioOutput = audioPlan.disableAudioOutput,
+            limitControlConnections = limitControlConnections,
         )
     }
 

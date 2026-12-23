@@ -955,8 +955,16 @@
     <string name="cluster_projection_shape_description">La pantalla partida mantiene junto al mapa la velocidad y el estado que el panel muestra normalmente; la pantalla completa deja que el mapa ocupe todo el panel. DiPlay fija la forma cada vez que aparece el mapa de CarPlay, que de lo contrario anula la forma elegida en el coche. Requiere ADB por red en la unidad principal.</string>
     <string name="settings_cluster_speedometer_album_color">Usar el color del álbum en el fondo del velocímetro</string>
     <string name="settings_cluster_speedometer_album_color_description">Iguala el color del borde del álbum con transiciones suaves. Conserva la opacidad elegida.</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
-    <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
-    <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
+    <string name="settings_dsp_silent_hold_401">Mantener en silencio el canal multimedia del coche en modo DSP</string>
+    <string name="settings_dsp_silent_hold_401_description">Mantiene ocupada en silencio la ranura multimedia en modo Bluetooth DSP para conservar la información en el cuadro y los mandos del volante. Se aplica en la próxima conexión CarPlay.</string>
+    <string name="settings_dsp_ios_guide">Guía de Bluetooth DSP y Atajos de iOS</string>
+    <string name="settings_dsp_ios_guide_description">Enrutamiento automático de audio y consejos</string>
+    <string name="dsp_voice_key_bypass_hint">Modo bypass DSP (sin micrófono CarPlay): usa la voz del teléfono o vuelve a los altavoces del coche.</string>
+    <string name="settings_limit_control_connections">Limitar conexiones de control AirPlay (experimental)</string>
+    <string name="settings_limit_control_connections_description">Limita los sockets de control AirPlay inactivos y cierra los no emparejados tras un breve tiempo. Desactivado por defecto; se aplica en la próxima conexión.</string>
+    <string name="diagnostics_audio_pipeline_status">Canal de audio: %1$s | Pila=%2$s | Reserva silenciosa=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">DSP externo / Bluetooth</string>
+    <string name="diagnostics_audio_mode_car">Altavoces del coche</string>
+    <string name="diagnostics_audio_stack_enabled">Habilitada</string>
+    <string name="diagnostics_audio_stack_skipped">Omitida</string>
 </resources>

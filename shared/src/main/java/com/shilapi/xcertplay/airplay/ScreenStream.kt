@@ -174,6 +174,7 @@ class ScreenStream(
                         "video first decrypted frame sealed=${body.size} plain=${payload.size} " +
                         "head=${payload.hexPrefix(16)} chacha=${AirPlayCrypto.chachaImplementation}",
                     )
+                    onDiagnostic("Video: decryption chacha=${AirPlayCrypto.chachaImplementation}")
                 }
                 listener.onFrame(ScreenCodec.lengthPrefixedToAnnexB(payload), ScreenCodec.senderNanos(header), arrivalNanos)
             }

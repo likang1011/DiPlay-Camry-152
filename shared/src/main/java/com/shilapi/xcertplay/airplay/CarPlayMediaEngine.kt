@@ -564,7 +564,8 @@ class CarPlayMediaEngine(
             .forEach { sink.onScreenStreamActive(it.type, false) }
         sessionStreams.forEach { streams.remove(it)?.close() }
         audioMeta.clear()
-        pendingMicrophone.clear()
+        // Only this session's: a microphone starts, and TEARDOWN stops it, only while its entry is here.
+        pendingMicrophone.keys.filter { it.session === session }.forEach { pendingMicrophone.remove(it) }
         audioCaptures.values.forEach(AudioPacketCapture::close)
         audioCaptures.clear()
     }

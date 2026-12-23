@@ -1015,14 +1015,21 @@
     <string name="cluster_projection_shape_description">半屏会在仪表盘地图旁保留仪表原本的车速与状态信息；全屏则让地图占满整个仪表盘。CarPlay 地图出现时 DiPlay 会设置该形态，否则会覆盖你在车机上选好的导航模式。需要车机已授权网络 ADB。</string>
     <string name="settings_cluster_speedometer_album_color">速度表背景使用专辑颜色</string>
     <string name="settings_cluster_speedometer_album_color_description">平滑过渡到专辑边框的颜色，并保留所选的不透明度。</string>
-    <string name="settings_dsp_silent_hold_401">DSP 模式静音占位车机 401 槽</string>
-    <string name="settings_dsp_silent_hold_401_description">在 DSP 蓝牙直连模式下以零音频数据静音占位先锋 401 媒体槽，避免仪表不刷新歌名或方控误切电台。下次连接 CarPlay 时生效。</string>
+    <string name="settings_dsp_silent_hold_401">DSP 模式静音占位车机媒体通道</string>
+    <string name="settings_dsp_silent_hold_401_description">在外部 DSP 蓝牙直连模式下以零音频数据静音占位车机媒体通道，避免仪表不刷新歌名或方向盘切歌误切电台。下次连接 CarPlay 时生效。</string>
     <string name="settings_dsp_ios_guide">DSP 蓝牙防无声与 iOS 快捷指令引导</string>
     <string name="settings_dsp_ios_guide_description">查看自动切输出与调音建议</string>
-    <string name="dsp_mode_capsule_401">音频：车机 401 全功能</string>
-    <string name="dsp_mode_capsule_bt">音频：Hi-Fi DSP 蓝牙直连</string>
+    <string name="dsp_mode_capsule_401">音频：车机出声（默认）</string>
+    <string name="dsp_mode_capsule_bt">音频：外部 DSP / 蓝牙直连</string>
     <string name="dsp_anti_silence_hint">当前音频旁路至 DSP 蓝牙，若无声请确认 iPhone 已连上 DSP 蓝牙</string>
-    <string name="dsp_fallback_401_button">一键切回 401 出声</string>
+    <string name="dsp_fallback_401_button">一键切回车机出声</string>
     <string name="dsp_ios_guide_body">1. iOS 快捷指令自动化：新建个人自动化 -&gt; 当“CarPlay 车载”连接时 -&gt; 添加操作“设定播放目标”为你的后装 DSP 蓝牙（关闭运行前询问）。\n2. DSP 调音建议：优先用 ACC REM 唤醒（忌仅 SIG 感应）；自动切源 Hold 设为 1.5–2.0 s；原车雷达/警示声道开 Mix 混叠；iPhone 端关闭自带 EQ。</string>
-    <string name="dsp_voice_key_bypass_hint">当前为 DSP 旁路模式（无 CarPlay 麦），请直接用手机语音或切回 401</string>
+    <string name="dsp_voice_key_bypass_hint">当前为 DSP 蓝牙旁路（无 CarPlay 麦），请用手机语音或切回车机出声</string>
+    <string name="settings_limit_control_connections">限制 AirPlay 控制连接数（实验性）</string>
+    <string name="settings_limit_control_connections_description">限制空闲 AirPlay 控制连接数并在超时未配对时关闭。默认关闭，下次连接时生效。</string>
+    <string name="diagnostics_audio_pipeline_status">音频链路状态：%1$s | 音频栈=%2$s | 媒体通道静音占位=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">外部 DSP / 蓝牙直连</string>
+    <string name="diagnostics_audio_mode_car">车机标准出声</string>
+    <string name="diagnostics_audio_stack_enabled">已启用</string>
+    <string name="diagnostics_audio_stack_skipped">已跳过(零开销)</string>
 </resources>

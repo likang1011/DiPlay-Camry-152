@@ -1058,14 +1058,21 @@
     <string name="cluster_projection_shape_description">Half screen keeps the speed and status readouts the cluster normally shows beside the map; full screen lets the map fill the cluster. DiPlay sets the shape whenever the CarPlay map appears, which otherwise overrides the shape picked on the car. Needs ADB over network on the head unit.</string>
     <string name="settings_cluster_speedometer_album_color">Use album color for speedometer background</string>
     <string name="settings_cluster_speedometer_album_color_description">Match the album frame color with smooth transitions. Keeps the selected opacity.</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
+    <string name="settings_dsp_silent_hold_401">Keep car media channel active silently in DSP mode</string>
+    <string name="settings_dsp_silent_hold_401_description">Holds the head unit media slot silently in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
     <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
     <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
-    <string name="dsp_mode_capsule_401">Audio: 401 Full Mode</string>
-    <string name="dsp_mode_capsule_bt">Audio: Hi-Fi DSP Bluetooth</string>
+    <string name="dsp_mode_capsule_401">Audio: Car Speakers (Default)</string>
+    <string name="dsp_mode_capsule_bt">Audio: External DSP / Bluetooth</string>
     <string name="dsp_anti_silence_hint">Audio bypasses to DSP Bluetooth. If silent, check iPhone Bluetooth output.</string>
-    <string name="dsp_fallback_401_button">Switch back to 401 audio</string>
+    <string name="dsp_fallback_401_button">Switch back to car speakers</string>
     <string name="dsp_ios_guide_body">1. iOS Shortcuts: Create an Automation triggered by CarPlay Connect -&gt; Set Playback Destination to your DSP Bluetooth.\n2. DSP Tuning: Use ACC REM wake-up (avoid SIG-only), set source switch Hold to 1.5-2.0 s, and enable Mix mode for factory chimes/radar.</string>
-    <string name="dsp_voice_key_bypass_hint">DSP bypass mode (no CarPlay mic): use phone voice or switch to 401.</string>
+    <string name="dsp_voice_key_bypass_hint">DSP bypass mode (no CarPlay mic): use phone voice or switch back to car speakers.</string>
+    <string name="settings_limit_control_connections">Limit AirPlay control connections (experimental)</string>
+    <string name="settings_limit_control_connections_description">Bounds idle AirPlay control sockets and closes unpaired ones after a short timeout. Off by default; applies at the next connection.</string>
+    <string name="diagnostics_audio_pipeline_status">Audio pipeline: %1$s | Audio stack=%2$s | Silent media hold=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">External DSP / Bluetooth</string>
+    <string name="diagnostics_audio_mode_car">Car speakers</string>
+    <string name="diagnostics_audio_stack_enabled">Enabled</string>
+    <string name="diagnostics_audio_stack_skipped">Skipped (zero overhead)</string>
 </resources>

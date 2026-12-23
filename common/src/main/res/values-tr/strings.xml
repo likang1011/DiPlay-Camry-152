@@ -1043,8 +1043,16 @@
     <string name="wifi_direct_channel_unavailable">Wi-Fi Direct tercih edilen kanalı kullanamıyor</string>
     <string name="settings_existing_wifi_interface">Ağ arayüzü (isteğe bağlı)</string>
     <string name="settings_existing_wifi_interface_description">Yalnızca yerel ağ (LAN) bağlantısı Android\'in Wi-Fi olarak bildirmediği bir arayüzde (örneğin eth1 üzerindeki bir USB ağ kartı) çalışan üniteler içindir. Otomatik seçilmesi için boş bırakın.</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
-    <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
-    <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
+    <string name="settings_dsp_silent_hold_401">DSP modunda araç medya kanalını sessizce etkin tut</string>
+    <string name="settings_dsp_silent_hold_401_description">Gösterge şarkı bilgisinin ve direksiyon tuşlarının etkin kalması için Bluetooth DSP modunda ana ünite medya yuvasını sessizce tutar. Bir sonraki CarPlay bağlantısında uygulanır.</string>
+    <string name="settings_dsp_ios_guide">DSP Bluetooth ve iOS Kestirmeleri kılavuzu</string>
+    <string name="settings_dsp_ios_guide_description">Otomatik ses yönlendirme ve ayar ipuçları</string>
+    <string name="dsp_voice_key_bypass_hint">DSP baypas modu (CarPlay mikrofonu yok): telefon sesini kullanın veya araç hoparlörlerine dönün.</string>
+    <string name="settings_limit_control_connections">AirPlay denetim bağlantılarını sınırla (deneysel)</string>
+    <string name="settings_limit_control_connections_description">Boştaki AirPlay denetim soketlerini sınırlar ve eşleşmeyenleri kısa süre sonra kapatır. Varsayılan kapalıdır; bir sonraki bağlantıda uygulanır.</string>
+    <string name="diagnostics_audio_pipeline_status">Ses yolu: %1$s | Ses yığını=%2$s | Sessiz tutma=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">Harici DSP / Bluetooth</string>
+    <string name="diagnostics_audio_mode_car">Araç hoparlörleri</string>
+    <string name="diagnostics_audio_stack_enabled">Etkin</string>
+    <string name="diagnostics_audio_stack_skipped">Atlandı</string>
 </resources>

@@ -967,8 +967,16 @@
     <string name="cluster_projection_shape_description">На пів екрана швидкість і стан, які панель зазвичай показує, залишаються поруч із картою; на весь екран карта займає всю панель. DiPlay задає цей вигляд щоразу, коли з&#8217;являється карта CarPlay, інакше він перекриває вигляд, вибраний в автомобілі. Потрібен ADB через мережу на головному пристрої.</string>
     <string name="settings_cluster_speedometer_album_color">Колір альбому для тла спідометра</string>
     <string name="settings_cluster_speedometer_album_color_description">Плавно змінює тло на колір рамки альбому. Зберігає вибрану непрозорість.</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
-    <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
-    <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
+    <string name="settings_dsp_silent_hold_401">Тихо утримувати медіаканал авто в режимі DSP</string>
+    <string name="settings_dsp_silent_hold_401_description">Без звуку утримує медіаслот головного пристрою в режимі Bluetooth DSP, щоб інформація про трек на панелі приладів і кнопки на кермі залишалися активними. Застосовується під час наступного підключення CarPlay.</string>
+    <string name="settings_dsp_ios_guide">Посібник із Bluetooth DSP і Швидких команд iOS</string>
+    <string name="settings_dsp_ios_guide_description">Автомаршрутизація звуку та поради</string>
+    <string name="dsp_voice_key_bypass_hint">Режим обходу DSP (без мікрофона CarPlay): використовуйте голос на телефоні або перемкніться на динаміки авто.</string>
+    <string name="settings_limit_control_connections">Обмежувати керуючі підключення AirPlay (експериментально)</string>
+    <string name="settings_limit_control_connections_description">Обмежує неактивні керуючі сокети AirPlay і закриває неспарені після короткого таймауту. Типово вимкнено; застосовується під час наступного підключення.</string>
+    <string name="diagnostics_audio_pipeline_status">Аудіотракт: %1$s | Стек=%2$s | Тихе утримання=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">Зовнішній DSP / Bluetooth</string>
+    <string name="diagnostics_audio_mode_car">Динаміки авто</string>
+    <string name="diagnostics_audio_stack_enabled">Увімкнено</string>
+    <string name="diagnostics_audio_stack_skipped">Пропущено</string>
 </resources>

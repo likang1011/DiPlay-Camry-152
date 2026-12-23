@@ -1004,8 +1004,16 @@
     <string name="cluster_projection_shape_description">يُبقي وضع نصف الشاشة السرعة وحالة السيارة اللتين تعرضهما اللوحة عادةً بجانب الخريطة؛ أما ملء الشاشة فتغطي الخريطة اللوحة بالكامل. يضبط DiPlay هذا الشكل عند ظهور خريطة CarPlay، وإلا فإنه يلغي الشكل المختار في السيارة. يتطلب ADB عبر الشبكة على وحدة القيادة.</string>
     <string name="settings_cluster_speedometer_album_color">استخدام لون الألبوم لخلفية عداد السرعة</string>
     <string name="settings_cluster_speedometer_album_color_description">يطابق لون إطار الألبوم بانتقالات سلسة مع الحفاظ على التعتيم المحدد.</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
-    <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
-    <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
+    <string name="settings_dsp_silent_hold_401">إبقاء قناة وسائط السيارة نشطة بصمت في وضع DSP</string>
+    <string name="settings_dsp_silent_hold_401_description">يحجز قناة وسائط وحدة الرأس بصمت في وضع بلوتوث DSP لإبقاء معلومات الأغاني وأزرار المقود نشطة. يُطبق عند اتصال CarPlay التالي.</string>
+    <string name="settings_dsp_ios_guide">دليل بلوتوث DSP واختصارات iOS</string>
+    <string name="settings_dsp_ios_guide_description">توجيه الصوت تلقائيًا ونصائح الضبط</string>
+    <string name="dsp_voice_key_bypass_hint">وضع تجاوز DSP (بدون ميكروفون CarPlay): استخدم صوت الهاتف أو عد إلى سماعات السيارة.</string>
+    <string name="settings_limit_control_connections">تحديد اتصالات تحكم AirPlay (تجريبي)</string>
+    <string name="settings_limit_control_connections_description">يحد من اتصالات تحكم AirPlay الخاملة ويغلق غير المقترنة بعد مهلة قصيرة. معطل افتراضيًا؛ يُطبق عند الاتصال التالي.</string>
+    <string name="diagnostics_audio_pipeline_status">مسار الصوت: %1$s | مكدس الصوت=%2$s | حجز صامت=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">DSP خارجي / بلوتوث</string>
+    <string name="diagnostics_audio_mode_car">سماعات السيارة</string>
+    <string name="diagnostics_audio_stack_enabled">مفعل</string>
+    <string name="diagnostics_audio_stack_skipped">تم التخطي</string>
 </resources>

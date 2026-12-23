@@ -85,10 +85,11 @@ internal class PioneerSerialConnection(
         val current = binder.output(81, device.handle)
             ?: profileConflict("无法读取目标手机蓝牙配置")
         if (PioneerAppleSerialProfilePolicy.hasAppleSerial(current)) return
-        check((binder.output(79, device.handle) ?: 0) and APPLE_SERIAL_PROFILE != 0) {
+        check((binder.output(79, device.handle) ?: 0) and PioneerAppleSerialProfilePolicy.APPLE_SERIAL_BIT != 0) {
             "目标不支持 0x80 配置位"
         }
-        val requested = PioneerAppleSerialProfilePolicy.withoutAppleSerial(current) or APPLE_SERIAL_PROFILE
+        val requested = PioneerAppleSerialProfilePolicy.withoutAppleSerial(current) or
+            PioneerAppleSerialProfilePolicy.APPLE_SERIAL_BIT
         log("为所选 iPhone 启用 Apple 串口：原配置=$current 请求配置=$requested")
         owned = true
         check(adapter.connectProfiles(device, requested)) { "所选 iPhone 的 connectProfile 未受理" }
@@ -252,9 +253,5 @@ internal class PioneerSerialConnection(
             check(SystemClock.elapsedRealtime()<end) { "$description timed out" }
             Thread.sleep(250)
         }
-    }
-
-    private companion object {
-        const val APPLE_SERIAL_PROFILE = 0x80
     }
 }

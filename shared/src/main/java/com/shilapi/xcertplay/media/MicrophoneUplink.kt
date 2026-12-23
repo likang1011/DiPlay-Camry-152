@@ -56,6 +56,8 @@ internal class MicrophoneUplink(
     private val audioManager: AudioManager? = null,
 ) : Closeable {
     private val running = AtomicBoolean(false)
+    /** The stream ended, so a start that comes late must not record: nothing would stop it again (#1442). */
+    @Volatile private var closed = false
 
     /** The wire config this uplink was built for; a re-SETUP that changes it needs a new uplink. */
     internal val streamConfig: MicrophoneConfig get() = config
@@ -73,8 +75,13 @@ internal class MicrophoneUplink(
     private var thread: Thread? = null
     private var replyListener: Thread? = null
 
+    /** False when capture could not start, and always after [close]. */
     fun start(): Boolean {
         if (!running.compareAndSet(false, true)) return true
+        if (closed) {
+            running.set(false)
+            return false
+        }
 
         val channelMask = if (config.channels >= 2) {
             AndroidAudioFormat.CHANNEL_IN_STEREO
@@ -585,6 +592,7 @@ internal class MicrophoneUplink(
     }
 
     override fun close() {
+        closed = true
         if (!running.compareAndSet(true, false)) {
             release()
             return

@@ -1051,8 +1051,16 @@
     <string name="connection_help_hotspot_interface_not_found">연결 설정에서 저장된 핫스팟 편집을 누르고 핫스팟 인터페이스(선택 사항)를 비운 뒤 다시 시도하세요.</string>
     <string name="connection_help_car_hotspot_off">차량 설정에서 차량 핫스팟을 켠 뒤 다시 시도하세요.</string>
     <string name="last_connection_attempt">마지막 연결 시도(%1$s): %2$s</string>
-    <string name="settings_dsp_silent_hold_401">Hold 401 slot silently in DSP mode</string>
-    <string name="settings_dsp_silent_hold_401_description">Keeps the Pioneer 401 media slot silent in DSP Bluetooth mode so cluster song info and wheel keys stay active. Applies at the next CarPlay connection.</string>
-    <string name="settings_dsp_ios_guide">DSP Bluetooth &amp; iOS Shortcuts guide</string>
-    <string name="settings_dsp_ios_guide_description">Auto-route audio &amp; tuning tips</string>
+    <string name="settings_dsp_silent_hold_401">DSP 모드에서 차량 미디어 채널 무음 유지</string>
+    <string name="settings_dsp_silent_hold_401_description">DSP 블루투스 모드에서 헤드유닛 미디어 슬롯을 무음으로 점유하여 계기판 곡 정보와 핸들 리모컨을 유지합니다. 다음 CarPlay 연결 시 적용됩니다.</string>
+    <string name="settings_dsp_ios_guide">DSP 블루투스 및 iOS 단축어 안내</string>
+    <string name="settings_dsp_ios_guide_description">자동 오디오 경로 및 튜닝 팁</string>
+    <string name="dsp_voice_key_bypass_hint">DSP 바이패스 모드(CarPlay 마이크 없음): 휴대폰 음성을 사용하거나 차량 스피커로 전환하세요.</string>
+    <string name="settings_limit_control_connections">AirPlay 제어 연결 수 제한 (실험 기능)</string>
+    <string name="settings_limit_control_connections_description">유휴 AirPlay 제어 소켓을 제한하고 페어링되지 않은 연결을 시간 초과 시 닫습니다. 기본 꺼짐이며 다음 연결 시 적용됩니다.</string>
+    <string name="diagnostics_audio_pipeline_status">오디오 경로: %1$s | 오디오 스택=%2$s | 무음 유지=%3$s</string>
+    <string name="diagnostics_audio_mode_dsp">외부 DSP / 블루투스</string>
+    <string name="diagnostics_audio_mode_car">차량 스피커</string>
+    <string name="diagnostics_audio_stack_enabled">활성화됨</string>
+    <string name="diagnostics_audio_stack_skipped">건너뜀</string>
 </resources>

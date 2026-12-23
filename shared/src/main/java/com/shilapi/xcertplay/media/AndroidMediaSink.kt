@@ -653,23 +653,10 @@ class AndroidMediaSink(
         }
     }
 
-    private val reverseRadarDucking = ReverseRadarAudioDuckingPolicy(
-        dspBypassProvider = { !initializeAudioStack },
-    )
-
     fun onSessionActive() {
         if (!initializeAudioStack && silentHold401Slot) {
             audibleRouteHeld = true
             prepareMediaRoute()
-        }
-    }
-
-    fun setReverseGearActive(inReverse: Boolean) {
-        val mediaPlaying = synchronized(mediaAudioTypes) { mediaAudioTypes.isNotEmpty() }
-        when (reverseRadarDucking.onReverseStateChanged(inReverse, mediaPlaying)) {
-            ReverseAudioDuckingAction.DUCK_OR_PAUSE -> audioFocusCoordinator.setReverseDucked(true)
-            ReverseAudioDuckingAction.RESTORE -> audioFocusCoordinator.setReverseDucked(false)
-            ReverseAudioDuckingAction.NONE -> Unit
         }
     }
 
@@ -2000,14 +1987,15 @@ internal class VideoDecoder(
                     stats.onPacingDelay(delay.nanos)
                     localNs + delay.nanos
                 } else 0L
-                if (targetNs - now in 1..MAX_PACING_AHEAD_NS) {
+                val scheduled = targetNs - now in 1..MAX_PACING_AHEAD_NS
+                if (scheduled) {
                     codec.releaseOutputBuffer(index, targetNs)
                 } else {
                     if (shown && delay != null && !heldOverGap && !pauseHeld) stats.onLate()
                     codec.releaseOutputBuffer(index, render)
                 }
                 if (shown) {
-                    stats.onRendered()
+                    stats.onRendered(if (scheduled) targetNs else now)
                     liveRendered.incrementAndGet()
                 }
                 if (shown && !renderedFrameLogged) {
@@ -2571,7 +2559,7 @@ private class AudioRenderer(
             TAG,
             "audio route type=${format.payloadType} audioType=${format.audioType} " +
                 "mode=${if (advancedAudioChannelMapping) AudioChannelMappingMode.AUTOMOTIVE_BUS else AudioChannelMappingMode.MOBILE_COMPATIBLE} " +
-                "channel=${selection.channel} usage=${usageFor(selection.channel)} " +
+                "channel=${selection.channel.reportName()} usage=${usageFor(selection.channel)} " +
                 "contentType=${contentTypeFor(selection.contentType)} " +
                 "streamOverride=$streamOverride " +
                 "focus=${if (audioFocusEnabled) "on" else "off"}",

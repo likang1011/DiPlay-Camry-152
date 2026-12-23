@@ -1,0 +1,639 @@
+package com.shilapi.xcertplay.network
+
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Binder
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import com.shilapi.xcertplay.airplay.AirPlayListenerIdentity
+import com.shilapi.xcertplay.airplay.AirPlayTcpAccepted
+import com.shilapi.xcertplay.airplay.isInternalAirPlayPeer
+import com.shilapi.xcertplay.airplay.AirPlayConfig
+import com.shilapi.xcertplay.airplay.AirPlayIdentity
+import com.shilapi.xcertplay.airplay.AirPlayMediaHandler
+import com.shilapi.xcertplay.airplay.AirPlaySession
+import com.shilapi.xcertplay.airplay.AirPlaySessionListener
+import com.shilapi.xcertplay.airplay.PairingStore
+import com.shilapi.xcertplay.mfi.MfiAuthenticator
+import com.shilapi.xcertplay.transport.NcmUsbBridge
+import java.io.IOException
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Hosts the AirPlay TCP listener for both NCM/VPN and local-only Wi-Fi transports.
+ *
+ * The wired path also owns the Android VPN tunnel and NCM IPv6 bridge. VPN consent is requested
+ * with [prepare] before binding.
+ */
+class CarPlayVpnService : VpnService() {
+    inner class LocalBinder : Binder() {
+        val service: CarPlayVpnService get() = this@CarPlayVpnService
+    }
+
+    sealed class AttachResult {
+        data object Started : AttachResult()
+        data object AlreadyStarted : AttachResult()
+        data class Failed(val message: String) : AttachResult()
+    }
+
+    private data class AirPlayAttachment(
+        val address: InetAddress,
+        val config: AirPlayConfig,
+        val identity: AirPlayIdentity,
+        val pairings: PairingStore,
+        val mfi: MfiAuthenticator?,
+        val listener: AirPlaySessionListener,
+        val media: AirPlayMediaHandler,
+        val additionalAddresses: List<InetAddress> = emptyList(),
+        val listenerIdentity: AirPlayListenerIdentity? = null,
+    )
+
+    private val binder = LocalBinder()
+    private val active = AtomicBoolean(false)
+    private val sessionsLock = Any()
+    private val sessions = mutableSetOf<AirPlaySession>()
+    @Volatile private var attachment: AirPlayAttachment? = null
+    private var serverSocket: ServerSocket? = null
+    private var additionalServers: List<ServerSocket> = emptyList()
+    private var bridge: Ipv6NcmBridge? = null
+    private var tun: ParcelFileDescriptor? = null
+    @Volatile private var attachGeneration = 0
+    @Volatile private var samplerThread: Thread? = null
+
+    /** The exception chain behind the latest [AttachResult.Failed], for the diagnostic log. */
+    @Volatile var lastAttachFailure: String? = null
+        private set
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onCreate() {
+        super.onCreate()
+        com.shilapi.xcertplay.diagnostics.BridgeDebugLog.init(this)
+        val debugBridgeEnabled = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        debuggableBuild = debugBridgeEnabled
+        DebugBridge.ensureStarted(enabled = debugBridgeEnabled)
+    }
+
+    @Synchronized
+    fun attach(
+        ncm: NcmUsbBridge,
+        linkLocal: String,
+        hostMac: ByteArray,
+        config: AirPlayConfig,
+        identity: AirPlayIdentity,
+        pairings: PairingStore,
+        mfi: MfiAuthenticator?,
+        listener: AirPlaySessionListener,
+        media: AirPlayMediaHandler,
+    ): AttachResult {
+        if (active.get()) {
+            Log.i(TAG, "replacing stale NCM/VPN attachment")
+            releaseLocked()
+        }
+        active.set(true)
+        val generation = ++attachGeneration
+        return try {
+            val address = InetAddress.getByName(linkLocal)
+            if (address !is Inet6Address || !address.isLinkLocalAddress) {
+                throw IllegalArgumentException("linkLocal must be a link-local IPv6 literal")
+            }
+            require(hostMac.size == 6) { "hostMac must be 6 bytes" }
+
+            val tunFd = Builder()
+                .addAddress(linkLocal, LINK_PREFIX)
+                .addRoute(LINK_LOCAL_ROUTE, LINK_PREFIX)
+                // /30 covers only the IPv4 echo probe (10.73.0.1 local, 10.73.0.2 fake peer).
+                // It does not capture the head unit's 10.46 or 10.110 networks.
+                .addAddress(IPV4_PROBE_ADDRESS, IPV4_PROBE_PREFIX)
+                .addRoute(IPV4_PROBE_NETWORK, IPV4_PROBE_PREFIX)
+                .setSession(SESSION_NAME)
+                .setMtu(TUN_MTU)
+                .setBlocking(true)
+                // Deliberately unscoped. addAllowedApplication routes every other UID around the
+                // tunnel. The routes above are fe80::/64 plus one /30 probe prefix.
+                .establish()
+                ?: throw IOException("VpnService.establish returned null")
+            tun = tunFd
+            debugKernelTunnelState(tunFd)
+            startTunnelStatsSampler(generation)
+
+            val ipv6Bridge = Ipv6NcmBridge(
+                ncm = ncm,
+                tun = tunFd,
+                hostMac = hostMac,
+                hostAddress = address.address,
+                onError = { error -> onTransportError(generation, listener, error) },
+            )
+            ipv6Bridge.start()
+            bridge = ipv6Bridge
+
+            startAirPlayServer(
+                generation,
+                AirPlayAttachment(scopedToTunnel(address, listener), config, identity, pairings, mfi, listener, media),
+            )
+            AttachResult.Started
+        } catch (error: Exception) {
+            releaseLocked()
+            lastAttachFailure = attachFailure(error)
+            AttachResult.Failed(error.message ?: error.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Starts the AirPlay listener on the local-only Wi-Fi AP address without establishing a VPN or
+     * NCM bridge.
+     */
+    @Synchronized
+    fun attachWireless(
+        bindAddress: InetAddress,
+        config: AirPlayConfig,
+        identity: AirPlayIdentity,
+        pairings: PairingStore,
+        mfi: MfiAuthenticator?,
+        listener: AirPlaySessionListener,
+        media: AirPlayMediaHandler,
+        additionalBindAddresses: List<InetAddress> = emptyList(),
+        listenerIdentity: AirPlayListenerIdentity? = null,
+    ): AttachResult {
+        if (active.get()) {
+            Log.i(TAG, "replacing stale local-only Wi-Fi attachment")
+            releaseLocked()
+        }
+        active.set(true)
+        val generation = ++attachGeneration
+        return try {
+            startAirPlayServer(
+                generation,
+                AirPlayAttachment(bindAddress, config, identity, pairings, mfi, listener, media,
+                    additionalBindAddresses, listenerIdentity),
+            )
+            AttachResult.Started
+        } catch (error: Exception) {
+            releaseLocked()
+            lastAttachFailure = attachFailure(error)
+            AttachResult.Failed(error.message ?: error.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Starts the wired transport with the iPhone's TCP terminated in userspace and the AirPlay
+     * listener on Android's loopback interface. No VpnService tunnel is established, which also
+     * skips the VPN consent dialog; this is the transport for Android 7.x firmware whose kernel
+     * ignores packets on VpnService tuns.
+     */
+    @Synchronized
+    fun attachUserspace(
+        ncm: NcmUsbBridge,
+        hostMac: ByteArray,
+        hostAddress: ByteArray,
+        config: AirPlayConfig,
+        identity: AirPlayIdentity,
+        pairings: PairingStore,
+        mfi: MfiAuthenticator?,
+        listener: AirPlaySessionListener,
+        media: AirPlayMediaHandler,
+    ): AttachResult {
+        if (active.get()) {
+            Log.i(TAG, "replacing stale NCM/VPN attachment")
+            releaseLocked()
+        }
+        active.set(true)
+        val generation = ++attachGeneration
+        return try {
+            val ipv6Bridge = Ipv6NcmBridge(
+                ncm = ncm,
+                tun = null,
+                hostMac = hostMac,
+                hostAddress = hostAddress,
+                onError = { error -> onTransportError(generation, listener, error) },
+                userspace = true,
+            )
+            bridge = ipv6Bridge
+            // The phone's SYN is answered as soon as NCM runs. The :7000 listener has to be
+            // bound first, or that handshake is reset before AirPlay exists.
+            startAirPlayServer(
+                generation,
+                AirPlayAttachment(
+                    InetAddress.getByName("127.0.0.1"),
+                    config,
+                    identity,
+                    pairings,
+                    mfi,
+                    listener,
+                    media,
+                ),
+            )
+            ipv6Bridge.start()
+            AttachResult.Started
+        } catch (error: Exception) {
+            releaseLocked()
+            lastAttachFailure = attachFailure(error)
+            AttachResult.Failed(error.message ?: error.javaClass.simpleName)
+        }
+    }
+
+    /** Releases the active AirPlay listener and whichever VPN/NCM transport resources are active. */
+    @Synchronized
+    fun detach() {
+        releaseLocked()
+    }
+
+    @Synchronized
+    fun detachWireless(owner: AirPlayListenerIdentity) {
+        if (attachment?.listenerIdentity === owner) releaseLocked()
+    }
+
+    fun isAttached(): Boolean = active.get() && attachment != null
+
+    /** Port the AirPlay listener actually bound, which may differ from the configured port. */
+    fun boundPort(): Int? = attachment?.config?.port
+
+    override fun onDestroy() {
+        DebugBridge.stop()
+        detach()
+        super.onDestroy()
+    }
+
+    /**
+     * Linux rejects bind() to a link-local IPv6 address without a scope id (EINVAL). Android 8+
+     * IoBridge.bind looks the scope up itself, but Android 7.x binds natively in
+     * PlainSocketImpl.socketBind and never derives one, so the unscoped wired listener failed with
+     * "Invalid argument". Scope it to the tunnel that owns the address on every version; when no
+     * interface owns it, keep the unscoped address and the platform's own behavior.
+     */
+    private fun scopedToTunnel(address: Inet6Address, listener: AirPlaySessionListener): InetAddress {
+        if (address.scopeId != 0) return address
+        var interfaces = emptyList<TunnelCandidate>()
+        repeat(TUN_LOOKUP_ATTEMPTS) { attempt ->
+            if (attempt > 0) Thread.sleep(TUN_LOOKUP_DELAY_MILLIS)
+            interfaces = tunnelCandidates()
+            selectTunnelInterface(address, interfaces)?.let { owner ->
+                runCatching { listener.onDebugLog("wired AirPlay listener scope iface=${owner.name} index=${owner.index}") }
+                return Inet6Address.getByAddress(null, address.address, owner.index)
+            }
+        }
+        val tunnels = interfaces.filter { it.name.startsWith("tun") }.joinToString(",") { it.name }.ifEmpty { "none" }
+        runCatching { listener.onDebugLog("wired AirPlay listener scope iface=not_found tun=$tunnels; binding unscoped") }
+        return address
+    }
+
+    private fun tunnelCandidates(): List<TunnelCandidate> = runCatching {
+        NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) }.orEmpty().map { networkInterface ->
+            TunnelCandidate(networkInterface.name, networkInterface.index, Collections.list(networkInterface.inetAddresses))
+        }
+    }.getOrDefault(emptyList())
+
+    private fun startAirPlayServer(
+        generation: Int,
+        replacement: AirPlayAttachment,
+    ) {
+        val servers = if (replacement.additionalAddresses.isEmpty()) {
+            listOf(AirPlayPortSelector.bind(replacement.address, replacement.config.port) { busy, bound ->
+                Log.w(TAG, "AirPlay port $busy is in use; listening on $bound instead")
+            })
+        } else {
+            AirPlayPortSelector.bindAll(listOf(replacement.address) + replacement.additionalAddresses,
+                replacement.config.port) { busy, bound ->
+                Log.w(TAG, "AirPlay port $busy is in use; listening on $bound instead")
+            }
+        }
+        val server = servers.first()
+        attachment = replacement.copy(config = replacement.config.copy(port = server.localPort))
+        serverSocket = server
+        additionalServers = servers.drop(1)
+        servers.forEach { bound ->
+            runCatching { replacement.listener.onDebugLog(
+                "airplay listener ready family=${if (bound.inetAddress is Inet6Address) "IPv6" else "IPv4"} port=${bound.localPort}",
+            ) }
+            Thread(
+                { acceptLoop(generation, bound) },
+                "airplay-accept",
+            ).apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    private fun acceptLoop(
+        generation: Int,
+        server: ServerSocket,
+    ) {
+        try {
+            while (active.get()) {
+                val socket: Socket = server.accept()
+                val acceptedAtNanos = System.nanoTime()
+                Log.i(TAG, "airplay connection accepted from ${socket.remoteSocketAddress}")
+                socket.tcpNoDelay = true
+                socket.keepAlive = true
+                socket.setSoLinger(true, 0)
+                val session = synchronized(this) {
+                    if (!active.get() || generation != attachGeneration ||
+                        (serverSocket !== server && additionalServers.none { it === server })) {
+                        socket.close()
+                        return
+                    }
+                    val current = attachment
+                    if (current == null) {
+                        socket.close()
+                        return
+                    }
+                    val internalPeer = isInternalAirPlayPeer(socket.inetAddress, socket.localAddress)
+                    current.listenerIdentity?.let { owner ->
+                        current.listener.onTcpAccepted(AirPlayTcpAccepted(
+                            owner, internalPeer, acceptedAtNanos,
+                        ))
+                    }
+                    runCatching { current.listener.onDebugLog(
+                        "airplay TCP accepted family=${if (socket.inetAddress is Inet6Address) "IPv6" else "IPv4"}",
+                    ) }
+                    AirPlaySession(
+                        socket = socket,
+                        config = current.config,
+                        identity = current.identity,
+                        pairings = current.pairings,
+                        mfi = current.mfi,
+                        listener = object : AirPlaySessionListener by current.listener {
+                            override fun onSessionActive(session: AirPlaySession) {
+                                if (current.listenerIdentity == null || !internalPeer) current.listener.onSessionActive(session)
+                            }
+
+                            override fun onRemoteControlMessage(
+                                session: AirPlaySession,
+                                streamId: Long,
+                                message: Map<String, Any?>,
+                            ) {
+                                current.listener.onRemoteControlMessage(session, streamId, message)
+                            }
+
+                            override fun onVideoPlaybackUiRequested(session: AirPlaySession) {
+                                current.listener.onVideoPlaybackUiRequested(session)
+                            }
+
+                            override fun onSessionEnded(session: AirPlaySession) {
+                                removeSession(session)
+                                if (current.listenerIdentity == null || !internalPeer) current.listener.onSessionEnded(session)
+                            }
+                        },
+                        media = current.media,
+                    ).also(::addSession)
+                }
+                session.start()
+            }
+        } catch (error: IOException) {
+            if (active.get()) {
+                attachment?.listener?.let { onTransportError(generation, it, error) }
+            }
+        }
+    }
+
+    private fun addSession(session: AirPlaySession) {
+        synchronized(sessionsLock) { sessions.add(session) }
+    }
+
+    private fun removeSession(session: AirPlaySession?) {
+        if (session == null) return
+        synchronized(sessionsLock) { sessions.remove(session) }
+    }
+
+    private fun closeSessionsLocked() {
+        synchronized(sessionsLock) {
+            sessions.toList().forEach { session ->
+                try {
+                    session.close()
+                } catch (error: Exception) {
+                    Log.w(TAG, "AirPlay session replacement failed", error)
+                }
+            }
+            sessions.clear()
+        }
+    }
+
+    private fun onTransportError(
+        generation: Int,
+        listener: AirPlaySessionListener,
+        error: Throwable,
+    ) {
+        val message = error.message ?: error.javaClass.simpleName
+        Log.e(TAG, "CarPlay transport stopped: $message", error)
+        Thread(
+            {
+                val releasedGeneration = synchronized(this) {
+                    if (generation != attachGeneration) return@Thread
+                    releaseLocked()
+                    attachGeneration
+                }
+                listener.onTransportError(message)
+                synchronized(this) {
+                    if (attachGeneration == releasedGeneration && !active.get()) stopSelf()
+                }
+            },
+            "airplay-teardown",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** Caller must hold this service's monitor. Closes only resources active for this attachment. */
+    private fun releaseLocked() {
+        attachGeneration += 1
+        samplerThread?.interrupt()
+        samplerThread = null
+        active.set(false)
+        attachment = null
+        serverSocket?.close()
+        serverSocket = null
+        additionalServers.forEach { it.close() }
+        additionalServers = emptyList()
+        closeSessionsLocked()
+        bridge?.close()
+        bridge = null
+        tun?.close()
+        tun = null
+    }
+
+    /**
+     * Samples the kernel's own view of the tunnel while the attachment is current: /proc/net/dev
+     * for tun interfaces (did our writes even land on the interface?) and /proc/net/snmp6 (did the
+     * IPv6 stack receive, deliver, or discard them?). One line per change, in the persistent
+     * bridge debug file. This separates the three remaining explanations of the tun black hole:
+     * writes never landing (no counter moves), netfilter dropping after receive (InReceives moves
+     * alone), and delivery actually working (InDelivers moves with InReceives).
+     */
+    private fun startTunnelStatsSampler(generation: Int) {
+        if (!debuggableBuild) return
+        samplerThread = Thread(
+            {
+                var last = ""
+                while (active.get() && generation == attachGeneration && !Thread.currentThread().isInterrupted) {
+                    val snapshot = tunnelStatsLine()
+                    if (snapshot != last) {
+                        appendBridgeDebugLine("tunstats $snapshot")
+                        last = snapshot
+                    }
+                    try {
+                        Thread.sleep(TUN_STATS_INTERVAL_MILLIS)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            },
+            "tun-stats",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun tunnelStatsLine(): String {
+        val builder = StringBuilder()
+        runCatching {
+            java.io.File("/proc/net/dev").forEachLine { line ->
+                val name = line.substringBefore(':').trim()
+                if (name.startsWith("tun")) {
+                    val columns = line.substringAfter(':').trim().split(Regex("\\s+"))
+                    if (columns.size >= 16) {
+                        builder.append(name)
+                            .append(" rxBytes=").append(columns[0]).append(" rxPkt=").append(columns[1])
+                            .append(" txBytes=").append(columns[8]).append(" txPkt=").append(columns[9])
+                            .append(' ')
+                    }
+                }
+            }
+        }
+        runCatching {
+            val wanted = setOf(
+                "Ip6InReceives", "Ip6InDelivers", "Ip6InDiscards", "Ip6InAddrErrors",
+                "Ip6InNoRoutes", "Ip6OutRequests", "Ip6OutDiscards",
+            )
+            java.io.File("/proc/net/snmp6").forEachLine { line ->
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size == 2 && parts[0] in wanted) {
+                    builder.append(parts[0]).append('=').append(parts[1]).append(' ')
+                }
+            }
+        }
+        appendSnmpCounters(
+            builder,
+            java.io.File("/proc/net/snmp"),
+            mapOf(
+                "Ip" to setOf("InReceives", "InDelivers", "InDiscards", "OutRequests"),
+                "Icmp" to setOf("InEchos", "OutEchoReps"),
+            ),
+        )
+        return builder.toString().trim()
+    }
+
+    /** Reads the paired header/value rows of /proc/net/snmp and keeps the named columns. */
+    private fun appendSnmpCounters(
+        builder: StringBuilder,
+        file: java.io.File,
+        wanted: Map<String, Set<String>>,
+    ) {
+        runCatching {
+            val lines = file.readLines()
+            var index = 0
+            while (index + 1 < lines.size) {
+                val header = lines[index].trim().split(Regex("\\s+"))
+                val values = lines[index + 1].trim().split(Regex("\\s+"))
+                val protocol = header.firstOrNull()?.removeSuffix(":")
+                val names = protocol?.let { wanted[it] }
+                if (names != null && values.firstOrNull()?.removeSuffix(":") == protocol) {
+                    header.drop(1).forEachIndexed { column, name ->
+                        val value = values.getOrNull(column + 1) ?: return@forEachIndexed
+                        if (name in names) builder.append(protocol).append(name).append('=').append(value).append(' ')
+                    }
+                }
+                index += 2
+            }
+        }
+    }
+
+    private fun appendBridgeDebugLine(line: String) {
+        com.shilapi.xcertplay.diagnostics.BridgeDebugLog.append(line)
+    }
+
+    companion object {
+        @Volatile private var debuggableBuild = false
+        private const val TAG = "xcertplay-usb"
+        private const val LINK_PREFIX = 64
+        private const val LINK_LOCAL_ROUTE = "fe80::"
+        private const val IPV4_PROBE_ADDRESS = "10.73.0.1"
+        private const val IPV4_PROBE_NETWORK = "10.73.0.0"
+        private const val IPV4_PROBE_PREFIX = 30
+        private const val SESSION_NAME = "xcertplay CarPlay"
+        private const val TUN_MTU = 1500
+        private const val TUN_LOOKUP_ATTEMPTS = 10
+        private const val TUN_LOOKUP_DELAY_MILLIS = 50L
+        private const val TUN_STATS_INTERVAL_MILLIS = 2_000L
+
+        internal data class TunnelCandidate(val name: String, val index: Int, val addresses: List<InetAddress>)
+
+        /**
+         * Picks the interface that owns [address]. A tun interface wins when another interface
+         * happens to carry the same link-local address.
+         */
+        internal fun selectTunnelInterface(address: Inet6Address, interfaces: List<TunnelCandidate>): TunnelCandidate? {
+            val owners = interfaces.filter { candidate ->
+                candidate.index > 0 && candidate.addresses.any { owned ->
+                    owned is Inet6Address && owned.address.contentEquals(address.address)
+                }
+            }
+            return owners.firstOrNull { it.name.startsWith("tun") } ?: owners.firstOrNull()
+        }
+
+    /** Returns the VPN consent intent, or null when consent is already granted. */
+    fun prepare(context: Context): Intent? = VpnService.prepare(context)
+
+    /**
+     * Appends the kernel's view of the tunnel (addresses with flags, IPv6 routes, interface name)
+     * to the persistent bridge debug file, so a failed session can show whether Android 7.x left
+     * the link-local address tentative or the tunnel without IPv6 at all.
+     */
+    private fun debugKernelTunnelState(tunFd: ParcelFileDescriptor) {
+        if (!debuggableBuild) return
+        try {
+            val file = com.shilapi.xcertplay.diagnostics.BridgeDebugLog.file("bridge_debug.log") ?: return
+            file.parentFile?.mkdirs()
+            val builder = StringBuilder("--- tunnel established fd=").append(tunFd.fd).append('\n')
+            runCatching {
+                java.io.File("/proc/net/if_inet6").forEachLine { builder.append("if_inet6: ").append(it).append('\n') }
+            }
+            runCatching {
+                java.io.File("/proc/net/ipv6_route").forEachLine { builder.append("route6: ").append(it).append('\n') }
+            }
+            runCatching {
+                NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) }?.forEach { nic ->
+                    val addresses = Collections.list(nic.inetAddresses).joinToString(",") { it.hostAddress ?: "?" }
+                    builder.append("nic: ").append(nic.name).append(" idx=").append(nic.index)
+                        .append(" up=").append(nic.isUp).append(" ").append(addresses).append('\n')
+                }
+            }
+            java.io.FileWriter(file, true).use { it.append(builder) }
+        } catch (_: Exception) {
+        }
+    }
+
+        /**
+         * Android 7.1 reported only "Invalid argument" when establish failed (#557); name the
+         * exception chain and the frame that threw, so the rejected VPN setting can be identified.
+         */
+        internal fun attachFailure(error: Throwable): String {
+            val chain = generateSequence(error) { it.cause }.take(4).joinToString(" <- ") { failure ->
+                "${failure.javaClass.simpleName}: ${failure.message ?: "no message"}"
+            }
+            val origin = error.stackTrace.firstOrNull()
+                ?.let { " at ${it.className.substringAfterLast('.')}.${it.methodName}" }.orEmpty()
+            return chain + origin
+        }
+    }
+}

@@ -1,0 +1,86 @@
+plugins {
+    id 'com.android.library'
+}
+
+def carAbiOnly = providers.gradleProperty('diplayCarAbiOnly').orNull?.toBoolean() ?: false
+
+android {
+    namespace = 'com.shilapi.xcertplay.shared'
+    compileSdk = 37
+
+    defaultConfig {
+        minSdk = 24
+        consumerProguardFiles 'ambient-consumer-rules.pro'
+        targetSdk = 37
+
+        ndk {
+            if (carAbiOnly) {
+                abiFilters 'armeabi-v7a'
+            } else {
+                abiFilters 'arm64-v8a', 'armeabi-v7a'
+            }
+        }
+
+        externalNativeBuild {
+            cmake {
+                cFlags '-O3'
+            }
+        }
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    ndkVersion = '27.2.12479018'
+
+    // 128 KB lwIP 2.2.1 + UsbBulkTransfer + BoringSSL NEON ChaCha20 + FFmpeg 7.1.1 H.264 decode-only
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+        }
+    }
+
+    buildFeatures {
+        // Geely/Lynk AIDL disabled for Camry Pioneer build (also avoids Windows non-ASCII aidl depfile bug).
+        aidl false
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    implementation 'androidx.annotation:annotation:1.9.1'
+    implementation libs.bouncycastle
+    implementation libs.conscrypt
+    implementation libs.jmdns
+    testImplementation libs.junit
+    testImplementation 'org.robolectric:robolectric:4.17'
+}
+
+// Standalone PIE helper keeping the Pioneer device-private USB library outside the app linker namespace.
+def pioneerHelperOutput = layout.buildDirectory.dir('generated/pioneerUsb/armeabi-v7a')
+def localPropsFile = rootProject.file('local.properties')
+def pioneerUsbSourceFile = file('src/main/cpp/pioneer_usb_route.c')
+def configuredNdkVersion = android.ndkVersion
+android.sourceSets.main.jniLibs.srcDir(layout.buildDirectory.dir('generated/pioneerUsb').get().asFile)
+def buildPioneerUsbHelper = tasks.register('buildPioneerUsbHelper', Exec) {
+    inputs.file(pioneerUsbSourceFile)
+    outputs.file(pioneerHelperOutput.map { it.file('libdiplay_usb_route.so') })
+    def helperDirProvider = pioneerHelperOutput
+    doFirst {
+        def localSdk = new Properties()
+        if (localPropsFile.exists()) localPropsFile.withInputStream { localSdk.load(it) }
+        def sdk = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT') ?: localSdk.getProperty('sdk.dir')
+        if (!sdk) throw new GradleException('Android SDK path required for USB helper')
+        def windows = System.getProperty('os.name').toLowerCase().contains('windows')
+        def host = windows ? 'windows-x86_64' : (System.getProperty('os.name').toLowerCase().contains('mac') ? 'darwin-x86_64' : 'linux-x86_64')
+        def clang = new File(sdk, "ndk/${configuredNdkVersion}/toolchains/llvm/prebuilt/${host}/bin/clang" + (windows ? '.exe' : ''))
+        def directory = helperDirProvider.get().asFile
+        directory.mkdirs()
+        commandLine clang, '--target=armv7a-linux-androideabi24', '-fPIE', '-pie', '-O3', '-mtune=cortex-a9', '-mfpu=neon', '-Wall', '-Wextra',
+                pioneerUsbSourceFile, '-ldl', '-o', new File(directory, 'libdiplay_usb_route.so')
+    }
+}
+tasks.named('preBuild').configure { dependsOn(buildPioneerUsbHelper) }

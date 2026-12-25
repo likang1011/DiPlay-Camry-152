@@ -1,67 +1,74 @@
-# DiPlay
+# DiPlay-Camry-152
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
+> **基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)（`v0.2.22` + `v0.2.23` 精选补丁）针对 2021 款丰田凯美瑞（8.5 代先锋 A 导航 / 152 固件）深度适配的 CarPlay 专版。**
 
-**CarPlay for compatible BYD Android head units.** Wired and wireless, with the familiar DiAuto interface. Independent app: `com.shihab.diplay`.
+[上游英文说明](docs/UPSTREAM-README.md) · [上游中文说明](docs/UPSTREAM-README.zh-CN.md) · [构建说明](docs/BUILD.md) · [第三方许可](docs/THIRD_PARTY_NOTICES.md)
 
-> **BYD support scope:** These projects focus on BYD cars. They may work on other brands, but other brands are unsupported and there are no plans to add support or fix brand-specific incompatibilities.
+---
 
-[Download & website](https://shihabal3amri.github.io/DiPlay/) · [Release](https://github.com/shihabal3amri/DiPlay/releases/tag/v0.2.22) · [Report a problem](https://github.com/shihabal3amri/DiPlay/issues/new/choose)
+## 目标车机与验证基线
 
-![DiPlay home](site/assets/home.png)
+| 项目 | 已验证硬件 / 系统基线 |
+|---|---|
+| 车型 / 主机 | 2021 款丰田凯美瑞 2.5G 豪华版（XV70 8.5 代）/ 原厂先锋 A 导航（`jp.pioneer.ceam.*`） |
+| 软件版本 / 构建 | `1.000152_1`（152 固件）/ `2.0.0-rfp-rc6` |
+| SoC / 架构 | NXP i.MX6 四核 Cortex-A9（仅 32 位 `armeabi-v7a` / `armeabi`） |
+| 系统 / 分辨率 | Android 7.1.2（API 25）/ 1280×720（160 dpi） |
+| 视频解码 | Freescale VPU 硬解 H.264；**无 HEVC 硬解**（`loadDirectVideoOutput` 默认开启直通） |
+| 安装包名槽位 | 默认 `com.tencent.mm`（替换原车无用 CarLife 槽位，**严禁覆盖** `com.gtmc.app.fengyunyx.b819` 丰云悦享） |
 
-## 0.2.22 — public preview
+> 本仓库仅适配上述凯美瑞先锋 A 导航车机；其他车型或固件版本不保证兼容性。
 
-Install on the **car**, not the iPhone. No jailbreak, dongle, Mac, account or authentication server is required for use. Core CarPlay does not require ADB; optional dashboard, battery, wheel-speed and parked-video features do. Your head unit must permit APK installation. The APK supports Android 7.0+ (API 24); on Android 7.0–8.1, wired CarPlay is confirmed on one car and wireless is not yet confirmed on a vehicle. Wireless supports Wi-Fi Direct, the car’s existing hotspot or Existing Wi-Fi / Same LAN. Android 7.0–9 Wi-Fi Direct uses a firmware-dependent legacy path with generated group credentials and unverified requested frequency; see [Android 9 Wi-Fi Direct](docs/ANDROID9_WIFI_DIRECT.md). Android 10+ verifies its negotiated group frequency.
+---
 
-- Wired USB and wireless CarPlay with local authentication.
-- BYD HUD navigation with arrows, distance and street names on verified firmware.
-- Car hotspot support, improved audio buffering and saved receive diagnostics.
-- Automatic address discovery, fixed-channel Wi-Fi fallbacks and successful-configuration memory.
-- Icon/text size, resolution and frame rate; applying a display change reconnects CarPlay.
-- Local diagnostic export. Reports are sent only if you choose to share them.
-- Separate installation alongside DiAuto. Run one projection app at a time.
+## 本仓库修改内容总览
 
-This is **not an Apple-certified product**. The APK bundles an experimental accessory identity recovered from public firmware, not a newly provisioned MFi identity for DiPlay. A bundled private key is extractable. Acceptance after future iOS updates, reliability across head units and suitability of that identity for general distribution are unresolved. This release invites community testing; it is not a guarantee of universal compatibility.
+### 1. 先锋 A 导航平台核心适配
+- **原车音频通道与 401 媒体槽**：对接先锋音源管理与音频焦点重申（`PioneerMediaRoute` / `PioneerMediaSource`），支持 401 媒体槽激活与媒体时钟微调（`wiredAudioClockTrimEnabled`、`disreorder=1`）。
+- **麦克风抢占与通话保活**：会话级麦克风角色锁定（`PioneerMicrophoneRole` / `PioneerRecordFocus`），防止原车语音助手在通话/Siri 期间抢占输入通道，并保留 PCM 包预算控制（`withPcmPacketBudget()`）。
+- **有线 USB 与用户态 IPv6 协议栈**：采用 DirectBuffer 批量传输（`UsbBulkTransfer`）与 NTB16 组包（`Ntb16Codec`）减少弱 CPU GC 停顿；内置用户态 lwIP 2.2.1 IPv6 桥接（`UserspaceLwip*` / `Ipv6NcmBridge`）绕过 Android 7.x 内核 TUN 限制。
+- **视频与方向盘按键**：内置 FFmpeg 7.1.1 软解兜底（`FfmpegVideoDecoder`）与方向盘 Seek / Siri / MODE 按键映射，同时保留导航输出过滤守卫。
 
-Earlier releases were tested on the development DiLink5.1 car: live windshield guidance and street names work, Car hotspot now starts CarPlay, and Wi-Fi Direct performance is substantially improved. Audio underrun recovery is improved in 0.2.15; remaining cutouts need current diagnostic reports. The 0.2.16 software Opus microphone fallback was accepted on a BOS Mini A1 head unit (Android 9) with an iPhone 12 on iOS 27. The floating-map test build was installed on the development DiLink 5.1 car; feedback led to the pinch corrections in 0.2.9. Earlier wheel-speed and video contributions were tested on a BYD Tang with DiLink 5.0 and an iPhone 15 Pro on iOS 27; wheel-speed dead reckoning in tunnels remains unverified. Broader head-unit and iOS compatibility is not guaranteed. The HUD firmware scope and cleanup limits are documented in [BYD navigation](docs/BYD_NAVIGATION.md).
+### 2. 外部 DSP / 车机蓝牙直连模式与显隐门控
+- **双模式音频架构（`CamryAudioMode`）**：
+  - **车机标准出声（401 模式，默认）**：CarPlay 音乐与导航由车机原厂通道输出，开箱即用。
+  - **外部 DSP / 蓝牙直连（`HIFI_DSP_BLUETOOTH`）**：不提供 CarPlay 音频输出，由 iPhone 直连外部 DSP 蓝牙；支持可选的 **401 媒体槽静音占位**（`settings_dsp_silent_hold_401`），在外部 DSP 模式下保活仪表盘歌名元数据与方向盘切歌。
+- **显隐门控（`shouldShowDspControls`）**：默认保持首页与设置界面简洁，仅在开启「车机蓝牙出声」后解锁显示首页 DSP 切换胶囊、侧边栏快捷切换、iOS 快捷指令指引与音频链路状态。
+- **Siri 按键旁路提示**：DSP 旁路无 CarPlay 麦时，按方向盘语音键会弹出提示引导使用手机语音或切回车机出声（`dsp_voice_key_bypass_hint`）。
 
-## What’s new in 0.2.22
+### 3. 无线蓝牙串口稳定性增强
+- 在 `shared/src/p1Wireless/` 隔离区增加多配对手机 `0x80` Apple 串口位清理（`PioneerAppleSerialProfilePolicy`）、HFP/A2DP 稳定窗口等待（`PioneerBluetoothReadiness.awaitStable`）及 `index0` 异常占用释放逻辑（`PioneerSerialConnection` / `PioneerCallbackRepair`），并保留 `CamryAdaptation` 门禁。
 
-- Wireless CarPlay over the car hotspot connects again on BYD DiLink 3.0 and 4.0 head units where 0.2.21 stayed on "Opening CarPlay"; the **Hotspot interface (optional)** workaround can be cleared.
-- Music plays at the iPhone's speed over Wi-Fi again, from the first second of every song, without the 0.2.21 speed-up and stutter.
-- Over USB, WeChat voice messages, Voice Memos and dictation record your voice instead of silence.
-- Wired CarPlay connects on the first attempt after a replug, and the CarPlay screen and Home say why a connection failed and what to change.
-- DiPlay is available in Korean and Turkish.
-- New options, off by default: keep CarPlay in the launcher card, navigation prompts that ask for audio focus, calls at the call's own rate, a full-screen DiLink 3.0 dashboard map and the dashboard map on the Denza N9.
+### 4. 离线车机 iAP2 自动校时（`0x4E0B`）
+- 在有线/无线 iAP2 识别声明、MFi 鉴权与主控制循环接入 `DeviceTimeUpdate (0x4E0B)` 解码（`Iap2DeviceTime`），锚定 `TrustedWallClock.localCalendar()` 并在 `CarPlayNightModeController` 注册监听，解决离线车机 RTC 停在旧日期或时区偏差时「跟随 CarPlay 日夜模式」不自动切换的问题。
 
-See [0.2.22 release notes](docs/RELEASE-NOTES-0.2.22.md) and [validation](docs/VALIDATION.md) for contribution links and remaining physical tests. General stutter, calls/Siri, decoder and model-specific reports still need current-device evidence. [0.2.21 notes](docs/RELEASE-NOTES-0.2.21.md) remain available as historical guidance.
+### 5. `DiPlay v0.2.23` 稳定性与体验补丁
+- **麦克风异步生命周期（`#1471` / `#1465`）**：引入 `MicrophoneLifecycleWorker` 异步管理启停，在 `MicrophoneUplink` 增加 `closed` 退出防抖并在 `CarPlayMediaEngine` 按 session 清理 `pendingMicrophone`。
+- **NCM USB 状态轮询与诊断（`#1463`）**：连接初期状态读取超时提高至 `300 ms`、使用 `16 KiB` 大对象池缓冲避免 ART GC 钉住阻塞，并接通 `ncmLinkOpening` 与 `ncmStatusNotification` 诊断。
+- **AirPlay 控制连接限流与配对前门禁（`#1425` / `#1426`）**：增加未配对前 `470` 状态门禁；新增 `AirPlayConnectionLimits` 与 `prePairWatchdog`（可在「设置 → 高级 → 连接」通过 `settings_limit_control_connections` 开启，默认关闭）。
+- **后台重连窗口与设置性能（`#1468` / `#1419`）**：后台重连保持前台全屏窗口尺寸（`CarPlayFrontWindow`）；缓存并复用设置菜单视图、`iconExecutor` 异步解码自定义车标（`CustomAirPlayIconRollback`）消除卡顿。
+- **其他体验与诊断（`#1460` / `#1411` / `#1458`）**：完善返回车机桌面诊断（`CarHomeStart`）、无线权限请求（`WirelessPermissions`）、`AudioChannel.reportName()`（`PHONE` 统一记为 `"CALL"`）、加解密耗时与 `VideoStats` 帧间距指标（`shownGap` / `bunched`）。
 
-If a problem remains, reproduce it on **0.2.22**, then use **Settings → Diagnostics → Save diagnostic report**. Android 10+ normally saves to **Downloads/DiPlay**; Android 7.0–9 asks for storage access and saves there too. If unavailable, use **View report** or **Share** from the confirmation, which identifies external/private fallback storage. Review the `.txt` and attach it as a file to a matching [existing issue](https://github.com/shihabal3amri/DiPlay/issues), or [create one](https://github.com/shihabal3amri/DiPlay/issues/new/choose). Include vehicle/head-unit model, exact firmware and Android/DiLink, phone/iOS, connection backend, relevant settings, steps and failure time. Reports are shared only when you choose; never post your hotspot password.
+### 6. 安全与 Release 零开销门控
+- `BootReceiver` 与 `PhoneBluetoothReceiver` 默认 `enabled="false"`；
+- `VideoPipelineTrace.enabled = false`；
+- `DebugBridge` 仅在 `FLAG_DEBUGGABLE` 构建下允许启动，Release 构建零额外调试开销。
 
-## Documentation
+---
 
-[Existing Wi-Fi / Same LAN](docs/EXISTING_WIFI.md) keeps the iPhone and head unit
-on an external router. See the guide for setup, build requirements and the
-BYD DiLink 4.0 / Android 10 clean-install validation result.
+## 构建说明
 
-- [Install and connect](docs/INSTALL.md)
-- [Compatibility and troubleshooting](docs/COMPATIBILITY.md)
-- [Smooth wireless CarPlay](docs/SMOOTH_WIRELESS.md)
-- [Privacy and diagnostic reports](docs/PRIVACY.md)
-- [Build from source](docs/BUILD.md) — select `mobile` for the main DiPlay app; `maphost` is a map sample.
-- [Validation](docs/VALIDATION.md)
-- [Release notes](CHANGELOG.md)
-- [Credits and licenses](docs/THIRD_PARTY_NOTICES.md)
+与上游一致（详见 [docs/BUILD.md](docs/BUILD.md)），本仓库额外说明：
+- 使用 NDK `27.2.12479018` + CMake 构建原生库；
+- `local.properties` 需配置 `sdk.dir`（Android SDK），仅构建车机 32 位 ABI 与源码校验可执行：
+  ```sh
+  ./gradlew -PdiplaySourceOnly=true -PdiplayCarAbiOnly=true :mobile:lintDebug :mobile:assembleDebug
+  ```
+- Git 仓库不包含任何签名证书（`.jks`）、个人车机隐私日志或私有 MFi 资产。
 
-The app and the website source include English, Arabic, Russian, Ukrainian, Spanish, Simplified Chinese, Traditional Chinese (Taiwan), and Japanese. Traditional Chinese uses Taiwan wording; the app also recognizes Hong Kong/Macao and explicit Hant selections without claiming separate regional translations. Choose the app language in Settings; on Android 13+, it stays synchronized with Android’s per-app language setting. See the [Traditional Chinese guide](README.zh-TW.md) for installation, settings, troubleshooting, privacy and build instructions.
+---
 
-## Source and credits
+## 致谢与许可
 
-Based on [xcertplay](https://github.com/shilapi/xcertplay), GPL-3.0. The home/settings UI and website adapt [DiAuto](https://github.com/shihabal3amri/DiAuto), AGPL-3.0; that license is included in `docs/licenses`. Preserve those notices when distributing modifications. CarPlay and its icon belong to Apple Inc.; no Apple or BYD affiliation or endorsement is implied.
-
-This repository starts with a clean public source snapshot. Local research, tester reports and release-signing secrets are excluded. The complete source corresponding to the APK is provided with every release; experimental runtime identity assets are described separately in the build instructions and notices.
-
-## Local release packaging
-
-The release APK intentionally contains the experimental accessory identity. The Git repository and source archive exclude all accessory and Android signing keys; tests generate synthetic identities at runtime. Source/CI builds omit runtime identity assets by default. Local release builds explicitly select an external asset directory. Publishing the APK makes its bundled identity extractable; building locally does not preserve that identity's confidentiality.
+- 本项目基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)（**GPL-3.0**）与 [xcertplay](https://github.com/shilapi/xcertplay)（**GPL-3.0**），首页与设置界面适配自 [DiAuto](https://github.com/shihabal3amri/DiAuto)（**AGPL-3.0**，见 `docs/licenses/`）。
+- **免责声明**：本软件非 Apple 认证产品，按原样提供（AS-IS），不提供任何担保；请勿在行车过程中操作设置界面。

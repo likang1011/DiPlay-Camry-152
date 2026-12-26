@@ -62,11 +62,16 @@ class Iap2WiredControlClient(
         var startAgainDecided = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
+        val routeGuidanceRefresh = Iap2RouteGuidanceRefresh()
         try {
             while (true) {
                 val remaining = remainingMillis(deadlineNanos)
                 if (remaining == 0L) {
                     return Iap2WiredControlResult(Iap2WiredControlTerminal.TIMED_OUT, stage, forwardedFrames, carPlayStartSessions)
+                }
+                routeGuidanceRefresh.retryIfDue()?.let { attempt ->
+                    send(Iap2ControlMessages.startRouteGuidanceUpdates(), deadlineNanos)
+                    onProgress("iap2 tx=0x5200 start-route-guidance-updates retry count=$attempt")
                 }
                 location.tick { send(it, deadlineNanos) }
                 vehicleStatus.tick { send(it, deadlineNanos) }
@@ -83,9 +88,13 @@ class Iap2WiredControlClient(
                         }
                     }
                 }
-                val pollTimeout = vehicleStatus.pollTimeout(location.pollTimeout(remaining)).let {
+                val basePollTimeout = vehicleStatus.pollTimeout(location.pollTimeout(remaining)).let {
                     if (startAgainPending) minOf(it, START_AGAIN_POLL_MILLIS) else it
                 }
+                val pollTimeout = minOf(
+                    basePollTimeout,
+                    routeGuidanceRefresh.pollTimeoutMillis()?.coerceAtLeast(1L) ?: Long.MAX_VALUE,
+                )
                 val incoming = session.recv(pollTimeout)
                 if (incoming == null) {
                     if (session.isClosed) {
@@ -105,6 +114,10 @@ class Iap2WiredControlClient(
                         )
                     }
                     continue
+                }
+
+                if (routeGuidanceRefresh.onReceivedMessage(incoming.messageId)) {
+                    onProgress("iap2 route-guidance-update seen; 0x5200 retries stopped")
                 }
 
                 when (incoming.messageId) {

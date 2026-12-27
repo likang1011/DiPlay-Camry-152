@@ -49,7 +49,13 @@
 - **后台重连窗口与设置性能（`#1468` / `#1419`）**：后台重连保持前台全屏窗口尺寸（`CarPlayFrontWindow`）；缓存并复用设置菜单视图、`iconExecutor` 异步解码自定义车标（`CustomAirPlayIconRollback`）消除卡顿。
 - **其他体验与诊断（`#1460` / `#1411` / `#1458`）**：完善返回车机桌面诊断（`CarHomeStart`）、无线权限请求（`WirelessPermissions`）、`AudioChannel.reportName()`（`PHONE` 统一记为 `"CALL"`）、加解密耗时与 `VideoStats` 帧间距指标（`shownGap` / `bunched`）。
 
-### 6. 安全与 Release 零开销门控
+### 6. 2026-12-26 稳定性与导航订阅补充修复
+- **iAP2 通道关闭异常循环抑制保护（`#1478`）**：在 `Iap2LinkChannel.close()` 与 `combineFailures()` 中增加 `hasCycle` 检测，避免读取失败与关闭失败互相抑制引发 `StackOverflowError`。
+- **离线车机单调时钟定位新鲜度（`#1480`）**：`AndroidCarPlayLocationProvider` 对实时定位回调改用 `SystemClock.elapsedRealtimeNanos()` 单调时钟判定新鲜度（跨休眠不暂停），避免车机 RTC 偏差误杀实时 GPS（缓存的 `lastKnownLocation` 仍沿用时间戳比对并按时间戳择优）。
+- **同局域网 / 热点瞬断宽限期（`#1479`）**：`ExistingWifiManager.onLost()` 增加默认 3 秒宽限期（轮询间隔 200 ms，关闭时立即中断唤醒），同一链路瞬时重建时平滑接管而不触发无谓断线重连。
+- **导航显示组件完整长度声明与有界 `0x5200` 订阅重试**：补齐 `RouteGuidanceDisplayComponent` 的 `MaxDestinationNameLength`（64）与 `MaxManeuverDescriptionLength`（128），新增 `Iap2RouteGuidanceRefresh`（每 2.5 s 重试、最多 5 次、收到 `0x5201`/`0x5202`/`0x5204` 即停止），并限定仅在有线与 Wi-Fi 运行期隧道（`RUNTIME_TUNNEL`）启用，不干扰蓝牙引导链路。
+
+### 7. 安全与 Release 零开销门控
 - `BootReceiver` 与 `PhoneBluetoothReceiver` 默认 `enabled="false"`；
 - `VideoPipelineTrace.enabled = false`；
 - `DebugBridge` 仅在 `FLAG_DEBUGGABLE` 构建下允许启动，Release 构建零额外调试开销。

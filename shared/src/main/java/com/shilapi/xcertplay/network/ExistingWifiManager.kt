@@ -26,24 +26,36 @@ class ExistingWifiManager(
     private val onDiagnostic: (String) -> Unit = {},
     private val onNetworkChanged: () -> Unit = {},
     private val preferredInterface: String? = null,
+    private val lostGraceMillis: Long = LOST_GRACE_MILLIS,
+    private val lostPollMillis: Long = LOST_POLL_MILLIS,
 ) : WirelessHotspotManager {
+    companion object {
+        /** How long a lost network may come back on the same link before the session restarts. */
+        const val LOST_GRACE_MILLIS = 3_000L
+        /** Poll interval while waiting for the lost network to come back. */
+        const val LOST_POLL_MILLIS = 200L
+        private const val NANOS_PER_MILLISECOND = 1_000_000L
+    }
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
         ?: throw IllegalStateException("ConnectivityManager is unavailable")
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
         ?: throw IllegalStateException("WifiManager is unavailable")
     private val lock = Any()
     private val invalidated = AtomicBoolean()
+    private val lossGracePending = AtomicBoolean()
+    @Volatile private var lossGraceThread: Thread? = null
     @Volatile private var closed = false
     @Volatile private var selected: Network? = null
     @Volatile private var host: InetAddress? = null
     @Volatile private var hosts: List<InetAddress> = emptyList()
     private var interfaceIndex = 0
     @Volatile private var interfaceName: String? = null
+    @Volatile private var matchByInterfaceOnly = false
     private var callbackRegistered = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
-            if (network == selected) invalidate("network lost")
+            if (network == selected) onSelectedNetworkLost()
         }
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -58,6 +70,12 @@ class ExistingWifiManager(
     init {
         require(ManualHotspotValidation.error(ssid, passphrase) == null) {
             "Invalid existing Wi-Fi credentials"
+        }
+        require(lostGraceMillis in 0..(Long.MAX_VALUE / NANOS_PER_MILLISECOND)) {
+            "lostGraceMillis out of range"
+        }
+        require(lostPollMillis > 0) {
+            "lostPollMillis must be positive"
         }
     }
 
@@ -143,6 +161,7 @@ class ExistingWifiManager(
                     hosts = addresses
                     interfaceIndex = iface.index
                     interfaceName = name
+                    matchByInterfaceOnly = configured != null
                     // With an explicit interface the network may lack the Wi-Fi transport (or not be
                     // visible at all), so the request drops the transport and matches by name.
                     val request = requestWithoutDefaultCapabilities()
@@ -204,6 +223,92 @@ class ExistingWifiManager(
         return bytes
     }
 
+    /**
+     * A lost network is not always a dead LAN. A portable hotspot, USB-shared or
+     * wired network can drop and recreate its [Network] object transiently while
+     * the iPhone never leaves the LAN and the head unit keeps the same address,
+     * so restarting the session on the first loss turns a sub-second blip into
+     * a visible CarPlay drop and a reconnect loop. Wait out a short grace period
+     * and re-check: when the same link (interface, host address and address set)
+     * is back, adopt the replacement network and keep the session; only a loss
+     * that outlasts the grace restarts it.
+     */
+    private fun onSelectedNetworkLost() {
+        if (closed || invalidated.get() || !lossGracePending.compareAndSet(false, true)) return
+        val worker = Thread({
+            var recovered = false
+            var diagnostic: String? = null
+            try {
+                val deadlineNs = System.nanoTime() + lostGraceMillis * NANOS_PER_MILLISECOND
+                while (!closed && !invalidated.get() && !recovered) {
+                    val replacement = findEquivalentLink()
+                    if (replacement != null) {
+                        var staleAfterAdopt = false
+                        synchronized(lock) {
+                            if (!closed && !invalidated.get()) {
+                                selected = replacement
+                                // Clear pending before releasing lock so a back-to-back onLost(replacement)
+                                // is never dropped while diagnostics run.
+                                if (lossGraceThread === Thread.currentThread()) lossGraceThread = null
+                                lossGracePending.set(false)
+                                recovered = true
+                                diagnostic = "Existing Wi-Fi transient loss recovered iface=$interfaceName; same link returned, session kept"
+                            }
+                        }
+                        if (recovered) {
+                            val current = runCatching { connectivity.getLinkProperties(replacement) }.getOrNull()
+                            if (current != null && !sameLink(current)) {
+                                staleAfterAdopt = true
+                                recovered = false
+                                diagnostic = null
+                            }
+                        }
+                        if (staleAfterAdopt) break
+                    } else if (System.nanoTime() - deadlineNs >= 0L) {
+                        break
+                    } else {
+                        Thread.sleep(lostPollMillis)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // An interrupted wait restarts like a sustained loss (unless closed).
+            } finally {
+                synchronized(lock) {
+                    if (lossGraceThread === Thread.currentThread()) {
+                        lossGraceThread = null
+                        lossGracePending.set(false)
+                    }
+                }
+            }
+            diagnostic?.let(onDiagnostic)
+            if (!recovered) invalidate("network lost")
+        }, "diplay-existing-wifi-loss-grace").apply { isDaemon = true }
+        synchronized(lock) {
+            if (closed || invalidated.get()) {
+                lossGracePending.set(false)
+                return
+            }
+            lossGraceThread = worker
+        }
+        worker.start()
+    }
+
+    /** A live network on the same transport whose link matches the attached one, if any. */
+    private fun findEquivalentLink(): Network? {
+        return try {
+            for (network in connectivity.allNetworks) {
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: continue
+                if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!matchByInterfaceOnly && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val properties = connectivity.getLinkProperties(network) ?: continue
+                if (sameLink(properties)) return network
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun invalidate(reason: String) {
         if (!closed && invalidated.compareAndSet(false, true)) {
             onDiagnostic("Existing Wi-Fi $reason; restarting wireless session")
@@ -215,13 +320,15 @@ class ExistingWifiManager(
         "existingWifiLink=${if (closed || invalidated.get()) "lost" else "attached"}"
 
     override fun close() {
-        synchronized(lock) {
+        val graceWorker = synchronized(lock) {
             closed = true
             if (callbackRegistered) {
                 connectivity.unregisterNetworkCallback(callback)
                 callbackRegistered = false
             }
+            lossGraceThread.also { lossGraceThread = null }
         }
+        graceWorker?.interrupt()
     }
 
     // NetworkRequest.Builder.clearCapabilities needs API 30; before that, drop the defaults one by one.

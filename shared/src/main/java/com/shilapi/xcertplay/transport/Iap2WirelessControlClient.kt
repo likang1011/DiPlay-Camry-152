@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.transport
 
 import com.shilapi.xcertplay.iap2.message.Iap2CarPlayMessages
+import com.shilapi.xcertplay.iap2.message.Iap2ControlMessages
 import com.shilapi.xcertplay.iap2.message.Iap2WirelessMessages
 import com.shilapi.xcertplay.iap2.message.Iap2WirelessSessionParameters
 import com.shilapi.xcertplay.iap2.session.Iap2Session
@@ -33,6 +34,7 @@ class Iap2WirelessControlClient(
         // Evaluated only in the authenticated control loop when its original deadline expires.
         // The caller must prove that the current CarPlay session is usable before keeping it alive.
         keepAliveAfterDeadline: () -> Boolean = { false },
+        refreshRouteGuidance: Boolean = false,
         onProgress: (String) -> Unit = {},
     ): Iap2WirelessControlResult {
         require(identification.wireless != null) {
@@ -76,6 +78,8 @@ class Iap2WirelessControlClient(
         var wirelessCarPlayAvailableSeen = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
+        // Enable only on the long-lived RUNTIME_TUNNEL link; never retry 0x5200 over BLUETOOTH_BOOTSTRAP RFCOMM.
+        val routeGuidanceRefresh = if (refreshRouteGuidance) Iap2RouteGuidanceRefresh() else null
         try {
             while (true) {
                 val remaining = deadline.remainingMillis(keepAliveAfterDeadline)
@@ -91,9 +95,16 @@ class Iap2WirelessControlClient(
                         wirelessCarPlayAvailableSeen,
                     )
                 }
+                routeGuidanceRefresh?.retryIfDue()?.let { attempt ->
+                    sendControl(Iap2ControlMessages.startRouteGuidanceUpdates())
+                    onProgress("iap2 tx=0x5200 start-route-guidance-updates retry count=$attempt")
+                }
                 location.tick(::sendControl)
                 vehicleStatus.tick(::sendControl)
-                val pollTimeout = vehicleStatus.pollTimeout(location.pollTimeout(remaining))
+                val pollTimeout = minOf(
+                    vehicleStatus.pollTimeout(location.pollTimeout(remaining)),
+                    routeGuidanceRefresh?.pollTimeoutMillis()?.coerceAtLeast(1L) ?: Long.MAX_VALUE,
+                )
                 val incoming = session.recv(pollTimeout)
                 if (incoming == null) {
                     if (session.isClosed) {
@@ -121,6 +132,10 @@ class Iap2WirelessControlClient(
                         )
                     }
                     continue
+                }
+
+                if (routeGuidanceRefresh?.onReceivedMessage(incoming.messageId) == true) {
+                    onProgress("iap2 route-guidance-update seen; 0x5200 retries stopped")
                 }
 
                 when (incoming.messageId) {

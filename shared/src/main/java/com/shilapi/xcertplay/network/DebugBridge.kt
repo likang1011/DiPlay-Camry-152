@@ -12,8 +12,8 @@ import java.net.Socket
  * "adb connect" path that needs neither the USB port nor a VpnService tunnel, so it can run while
  * the iPhone occupies the only USB port.
  *
- * Enabled only while
- * /sdcard/Android/data/jp.pioneer.ceam.test/files/diplay_debugbridge.txt exists and contains the
+ * Enabled only while `diplay_debugbridge.txt` exists in the app's external files directory
+ * (resolved via `BridgeDebugLog.file(MARKER_FILE_NAME)`) and contains the
  * PC endpoint as "host:port" (for example "192.168.137.1:9999"). Requires "adb tcpip 5555" to
  * have been run once since boot. The file's presence is rechecked on every reconnect, so removing
  * it (plus up to one reconnect interval) turns the bridge off.

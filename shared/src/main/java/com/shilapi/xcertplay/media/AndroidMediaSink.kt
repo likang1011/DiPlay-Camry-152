@@ -187,11 +187,6 @@ internal class AudioFocusCoordinator(
         runCatching { report(line) }
     }
 
-    @Synchronized
-    fun setReverseDucked(ducked: Boolean) {
-        setMediaVolume(if (ducked) DUCKED_VOLUME else FULL_VOLUME)
-    }
-
     private fun setMediaVolume(volume: Float) {
         mediaVolume = volume
         active.forEach { (track, entry) -> applyMediaVolume(track, entry) }

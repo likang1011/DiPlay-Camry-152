@@ -2007,6 +2007,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         com.shilapi.xcertplay.pioneer.CamryAdaptation.sessionEnded()
         runCatching { unregisterReceiver(bluetoothOnReceiver) }
         mainHandler.removeCallbacks(hideTemporarySystemBars)
+        mainHandler.removeCallbacks(dismissDspBannerRunnable)
         // Queued icon work still finishes, so a discarded icon edit is not lost.
         iconExecutor.shutdown()
         dropHeldTouch()

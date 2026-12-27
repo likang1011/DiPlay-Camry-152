@@ -52,7 +52,7 @@ internal object VideoPipelineTrace {
     }
 
     fun slow(stage: String, durationNs: Long, detail: String = "") {
-        if (durationNs < 100_000_000L) return
+        if (!enabled || durationNs < 100_000_000L) return
         synchronized(lock) {
             if (owners.isNotEmpty()) recorder.offer(stage, durationNs, System.nanoTime(), detail)
         }

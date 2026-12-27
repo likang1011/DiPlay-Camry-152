@@ -4,7 +4,7 @@
 
 DiPlay is a modified version of [xcertplay by shilapi](https://github.com/shilapi/xcertplay). The upstream receiver is licensed under GNU GPL version 3; the full text is in `LICENSE` and the original README is retained in `docs/UPSTREAM-README.md`.
 
-DiPlay-Pioneer is in turn a fork of [DiPlay v0.2.22](https://github.com/shihabal3amri/DiPlay) (GNU GPL version 3). Upstream's README for that release is preserved in `docs/UPSTREAM-README-DiPlay-0.2.22.md` (with Simplified Chinese and Traditional Chinese translations). All GPL-3.0 obligations, including attribution and source availability, pass through unchanged.
+This repository is a fork of [DiPlay v0.2.22](https://github.com/shihabal3amri/DiPlay) (GNU GPL version 3). Upstream's README for that release is preserved in `docs/UPSTREAM-README-DiPlay-0.2.22.md` (with Simplified Chinese and Traditional Chinese translations). All GPL-3.0 obligations, including attribution and source availability, pass through unchanged.
 
 Upstream credits [LIVI](https://github.com/f-io/LIVI) and [Showcase](https://github.com/amineross/showcase) for protocol research. Existing source comments and attribution are preserved.
 
@@ -58,7 +58,7 @@ The maneuver PNGs under `shared/src/main/assets/byd-hud-icons` were imported fro
 
 ## FFmpeg (software H.264 fallback)
 
-DiPlay-Pioneer vendors [FFmpeg 7.1.1](https://ffmpeg.org), compiled to static `libavcodec.a` +
+This repository vendors [FFmpeg 7.1.1](https://ffmpeg.org), compiled to static `libavcodec.a` +
 `libavutil.a` per Android ABI and stored under `shared/src/main/cpp/prebuilt/<abi>/ffmpeg/`. It
 backs `FfmpegNative`/`FfmpegVideoDecoder` — the software H.264 decode fallback for head units
 without HEVC hardware decoding.

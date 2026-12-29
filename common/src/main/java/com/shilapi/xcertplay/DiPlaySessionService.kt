@@ -6,7 +6,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -15,11 +26,56 @@ import com.shilapi.xcertplay.host.R
 
 /** Keeps an explicitly started connection alive when another car app is in the foreground. */
 class DiPlaySessionService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private val deadline = SessionPowerDeadline()
+    private val timeout = Runnable { disconnect() }
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> screenOff()
+                Intent.ACTION_SCREEN_ON -> {
+                    handler.removeCallbacks(timeout)
+                    if (deadline.screenOn(SystemClock.elapsedRealtime())) disconnect()
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+                    // The initial USB role switch also generates DETACHED, before data paths open.
+                    if (CarPlayBackgroundSession.snapshot()?.controller?.ownsWiredDevice(device.deviceName) == true) disconnect()
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ContextCompat.registerReceiver(this, powerReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        if (getSystemService(PowerManager::class.java)?.isInteractive == false) screenOff()
+    }
+
+    private fun screenOff() {
+        deadline.screenOff(SystemClock.elapsedRealtime())?.let { handler.postDelayed(timeout, it) }
+    }
+
+    private fun disconnect() {
+        handler.removeCallbacks(timeout)
+        CarPlayBackgroundSession.stop()
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(timeout)
+        unregisterReceiver(powerReceiver)
+        super.onDestroy()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            CarPlayBackgroundSession.stop()
-            stopSelf()
+            disconnect()
             return START_NOT_STICKY
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -57,8 +113,7 @@ class DiPlaySessionService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // BYD's recents force-stops the package ~10 ms after removing the task: end guidance first.
         com.shilapi.xcertplay.hud.BydNavigationOutputs.endNow()
-        CarPlayBackgroundSession.stop()
-        stopSelf()
+        disconnect()
     }
     companion object {
         const val ACTION_STOP = "com.shihab.diplay.DISCONNECT"

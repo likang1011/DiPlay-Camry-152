@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.hud
 
 import android.content.Context
+import com.shilapi.xcertplay.CamryNavigationRuntime
 import android.util.Log
 import com.shilapi.xcertplay.iap2.wire.Iap2Frame
 import com.shilapi.xcertplay.pioneer.PioneerDebugRuntime
@@ -99,6 +100,9 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
                 .put("observedAtMs", System.currentTimeMillis())
                 .put("observedElapsedNs", android.os.SystemClock.elapsedRealtimeNanos())
         }
+    }
+
+    private fun startTicks() {
         synchronized(this) {
             if (ticking.compareAndSet(false, true)) {
                 worker.maintenance {
@@ -135,6 +139,8 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
     override fun start(context: Context) {
         onAppOpened(context)
         if (!applicable) return
+        startTicks()
+        CamryNavigationRuntime.attach(context)
         worker.start {
             mapOwnership?.beginSession()
             initialized = true
@@ -157,7 +163,11 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
         worker.submit {
             parsedFrames++
             lastMessageId = frame.messageId
-            route.accept(frame.messageId, frame.payload)
+            when (route.accept(frame.messageId, frame.payload)) {
+                BydHudRouteChange.GUIDANCE -> CamryNavigationRuntime.phoneRoute(true)
+                BydHudRouteChange.CLEAR -> CamryNavigationRuntime.phoneRoute(false)
+                BydHudRouteChange.NONE -> Unit
+            }
             parsedAtMs = System.currentTimeMillis()
             inputQueueDelayMs = ((System.nanoTime() - receivedNs) / 1_000_000L).coerceAtLeast(0)
             if (route.lastFrameValid) parsedReceivedNs = receivedNs
@@ -189,7 +199,10 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
     }
 
     override fun end() {
-        if (applicable) worker.clear()
+        if (applicable) {
+            worker.clear()
+            worker.maintenance { if (!worker.status().first) CamryNavigationRuntime.detach() }
+        }
         synchronized(this) {
             ticking.set(false)
             tickExecutor?.shutdownNow()
@@ -213,6 +226,13 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
 
     private fun refresh() {
         if (!initialized) return
+        if (CamryNavigationRuntime.yieldsToMap()) {
+            clearPending = false
+            relinquishOutput()
+            mapOwnership?.release()
+            reason = "ownership_yielded"
+            return
+        }
         if (!configured.enabled) {
             candidateAvailable = false
             policy.reset()
@@ -250,7 +270,7 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
         }
         // A previous failed clear must finish before a new route can acquire the output.
         if (clearPending) return
-        if (next != null && mapOwnership?.acquire() != true) {
+        if (next != null && mapOwnership?.acquire(CamryNavigationRuntime.directAllowed()) != true) {
             relinquishOutput()
             reason = "oem_navigation_ownership_unconfirmed"
             return
@@ -313,6 +333,7 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
     private fun clear() {
         outputQueued = false
         route.clear()
+        CamryNavigationRuntime.phoneRoute(false)
         policy.reset()
         candidateAvailable = false
         updates.reset()
@@ -353,6 +374,11 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
     }
 
     private fun send(guidance: Guidance?) {
+        if (CamryNavigationRuntime.yieldsToMap()) {
+            clearPending = false
+            relinquishOutput()
+            return
+        }
         if (guidance == null) clearAttempts++ else updates.attempted(System.nanoTime())
         val attempt = JSONObject().put("active", guidance != null).put("reason", reason)
             .put("direction", guidance?.direction.orEmpty()).put("distanceMeters", guidance?.distance ?: 0)

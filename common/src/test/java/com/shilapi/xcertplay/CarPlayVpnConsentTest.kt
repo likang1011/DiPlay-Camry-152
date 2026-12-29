@@ -51,6 +51,7 @@ class CarPlayVpnConsentTest {
         VpnPreConsentTestShadow.allowsVpn = false
         CarPlayBackgroundSession.clear()
         activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        ReflectionHelpers.setField(activity, "directVideoOutput", AirPlayPersistence.loadDirectVideoOutput(activity))
         ReflectionHelpers.setField(activity, "stageStatusView", TextView(activity))
         instructions = TextView(activity)
         help = TextView(activity).apply { visibility = View.GONE }

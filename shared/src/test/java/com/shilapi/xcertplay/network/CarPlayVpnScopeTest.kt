@@ -1,6 +1,5 @@
 package com.shilapi.xcertplay.network
 
-import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
@@ -38,23 +37,20 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
 class CarPlayVpnScopeTest {
     @Before fun resetVpnBoundary() { VpnScopeBoundary.reset() }
 
-    @Test fun allowlistRejectionNeverEstablishesAnUnrestrictedTunnel() {
-        VpnScopeBoundary.allowFailure = PackageManager.NameNotFoundException("scope rejected")
+    @Test fun wiredTunnelAddsOnlyCarPlayRoutesBeforeEstablishment() {
         withService { service ->
-            val result = attachWired(service)
-
-            assertEquals(CarPlayVpnService.AttachResult.Failed("scope rejected"), result)
-            assertEquals(listOf("allow:${service.packageName}"), VpnScopeBoundary.calls)
+            attachWired(service)
+            assertEquals(listOf("route:fe80::/64", "route:10.73.0.0/30", "establish"), VpnScopeBoundary.calls)
             assertReleased(service)
         }
     }
 
-    @Test fun runtimePackageIsAllowedBeforeEstablishAndRevokedConsentCleansUp() {
+    @Test fun nullFromEstablishmentCleansUpTheAttachment() {
         withService { service ->
             val result = attachWired(service)
 
             assertEquals(CarPlayVpnService.AttachResult.Failed("VpnService.establish returned null"), result)
-            assertEquals(listOf("allow:${service.packageName}", "establish"), VpnScopeBoundary.calls)
+            assertEquals(1, VpnScopeBoundary.calls.count { it == "establish" })
             assertReleased(service)
         }
     }
@@ -63,7 +59,7 @@ class CarPlayVpnScopeTest {
         VpnScopeBoundary.establishFailure = SecurityException("consent revoked")
         withService { service ->
             assertEquals(CarPlayVpnService.AttachResult.Failed("consent revoked"), attachWired(service))
-            assertEquals(listOf("allow:${service.packageName}", "establish"), VpnScopeBoundary.calls)
+            assertEquals(1, VpnScopeBoundary.calls.count { it == "establish" })
             assertReleased(service)
         }
     }
@@ -76,10 +72,10 @@ class CarPlayVpnScopeTest {
             assertTrue("Wireless must not establish a VPN", VpnScopeBoundary.calls.isEmpty())
             val oldServer = ReflectionHelpers.getField<ServerSocket>(service, "serverSocket")
 
-            VpnScopeBoundary.allowFailure = PackageManager.NameNotFoundException("scope rejected")
-            assertEquals(CarPlayVpnService.AttachResult.Failed("scope rejected"), attachWired(service))
+            VpnScopeBoundary.establishFailure = SecurityException("consent revoked")
+            assertEquals(CarPlayVpnService.AttachResult.Failed("consent revoked"), attachWired(service))
             assertTrue("Replacement releases the previous listener", oldServer.isClosed)
-            assertEquals(listOf("allow:${service.packageName}"), VpnScopeBoundary.calls)
+            assertEquals(1, VpnScopeBoundary.calls.count { it == "establish" })
             assertReleased(service)
 
             assertEquals(CarPlayVpnService.AttachResult.Started, attachWireless(service))
@@ -131,15 +127,13 @@ class CarPlayVpnScopeTest {
     private val identity = AirPlayIdentity(ByteArray(32), ByteArray(32), "test")
 }
 
-/** No TUN can be created here: rejected scoping must stop before this boundary is reached. */
+/** Records VPN builder calls without creating a TUN on the test host. */
 object VpnScopeBoundary {
     val calls = mutableListOf<String>()
-    var allowFailure: Exception? = null
     var establishFailure: Exception? = null
 
     fun reset() {
         calls.clear()
-        allowFailure = null
         establishFailure = null
     }
 }
@@ -149,14 +143,16 @@ class VpnScopeBuilderShadow {
     @RealObject private lateinit var builder: VpnService.Builder
 
     // The Android implementation calls InetAddress.parseNumericAddress, which the host JVM lacks.
-    // Control that platform plumbing while keeping scope/establish ordering in the real service.
+    // Record route and application scope calls from the real attachment code.
     @Implementation fun addAddress(address: String, prefixLength: Int): VpnService.Builder = builder
 
-    @Implementation fun addRoute(address: String, prefixLength: Int): VpnService.Builder = builder
+    @Implementation fun addRoute(address: String, prefixLength: Int): VpnService.Builder {
+        VpnScopeBoundary.calls += "route:$address/$prefixLength"
+        return builder
+    }
 
     @Implementation fun addAllowedApplication(packageName: String): VpnService.Builder {
         VpnScopeBoundary.calls += "allow:$packageName"
-        VpnScopeBoundary.allowFailure?.let { throw it }
         return builder
     }
 

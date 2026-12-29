@@ -15,6 +15,15 @@ class BootReceiver : BroadcastReceiver() {
         val launchEnabled = AirPlayPersistence.loadAutoStartOnBoot(context)
         StartupDiagnosticSnapshot.received(context, launchEnabled)
         if (!launchEnabled) return
+        if (android.os.Build.VERSION.SDK_INT == 25 &&
+            com.shilapi.xcertplay.pioneer.PioneerWiredBackend.usesVehicleAdaptation(context)) {
+            try {
+                context.startService(Intent(context, CamryBootService::class.java))
+            } catch (error: RuntimeException) {
+                StartupDiagnosticSnapshot.launchResult(context, error)
+            }
+            return
+        }
 
         // Shaped like the launcher icon's intent: a USB authenticator or iPhone plugged in can open CarPlay
         // before this broadcast, and DiPlayActivity then returns to that session instead of showing Home over it.

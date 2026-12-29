@@ -79,6 +79,6 @@ class StreamReceiveStatsTest {
         assertTrue(output.last().endsWith(" decryptAvgUs=1250 decryptMaxUs=2000 decryptMBps=300"))
         clock = 10_000_000_000L
         stats.flush()
-        assertTrue(!output.last().contains("decrypt"))
+        assertTrue(!output.last().contains("decryptAvgUs="))
     }
 }

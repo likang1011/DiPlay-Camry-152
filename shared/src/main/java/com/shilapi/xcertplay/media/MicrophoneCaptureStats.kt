@@ -94,8 +94,8 @@ internal class MicrophoneCaptureStats(
     }
 
     /**
-     * [silence] is asked only for a window with no sound in it, for what else might explain it: a silent source
-     * alone cannot tell a head unit that mutes it from another app holding the microphone (#987).
+     * [silence] reports concurrent recording activity for every emitted window. An OEM recorder can
+     * interfere with capture even when DiPlay still receives audible samples.
      */
     fun flush(ended: Boolean = false, routeType: (() -> Int?)? = null, silence: (() -> String)? = null) {
         val now = nowNs()

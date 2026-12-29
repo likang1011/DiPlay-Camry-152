@@ -234,6 +234,20 @@ class ExistingWifiManagerTest {
         }
     }
 
+    @Test fun replacementDisappearsDuringAdoption() {
+        val replacement = mock(Network::class.java)
+        doReturn(capabilities(NetworkCapabilities.TRANSPORT_WIFI)).`when`(connectivity)
+            .getNetworkCapabilities(replacement)
+        `when`(connectivity.getLinkProperties(replacement)).thenReturn(properties, null)
+        manager().use {
+            start(it)
+            `when`(connectivity.allNetworks).thenReturn(arrayOf(replacement))
+            callback.onLost(network)
+            awaitChanges(1)
+            assertTrue(diagnostics.none { line -> line.contains("transient loss recovered") })
+        }
+    }
+
     @Test fun lossWithDifferentLinkReturningRestartsSession() {
         val replacement = mock(Network::class.java)
         doReturn(capabilities(NetworkCapabilities.TRANSPORT_WIFI)).`when`(connectivity)

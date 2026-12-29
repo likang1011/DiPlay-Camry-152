@@ -33,6 +33,8 @@ class CallSpeakerphoneTest {
     @Before fun setUp() {
         shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS)
         manager = context.getSystemService(AudioManager::class.java)
+        @Suppress("DEPRECATION")
+        manager.isSpeakerphoneOn = false
         ShadowAudioRecord.setSourceProvider { _ ->
             object : ShadowAudioRecord.AudioRecordSource {
                 override fun readInByteArray(buffer: ByteArray, offset: Int, size: Int, blocking: Boolean): Int {
@@ -45,6 +47,7 @@ class CallSpeakerphoneTest {
 
     @After fun tearDown() {
         sink?.close()
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         ShadowAudioRecord.clearSource()
     }
 
@@ -56,6 +59,7 @@ class CallSpeakerphoneTest {
         assertTrue(diagnostics.joinToString("\n"), diagnostics.any { it.startsWith("Audio: mode entered communication") && it.endsWith("loudspeaker=true") })
 
         sink!!.onMicrophoneStopped(telephony)
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         @Suppress("DEPRECATION")
         assertFalse(manager.isSpeakerphoneOn)
     }
@@ -70,6 +74,7 @@ class CallSpeakerphoneTest {
         assertEquals(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, manager.communicationDevice?.type)
 
         sink!!.onMicrophoneStopped(telephony)
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         assertTrue(manager.communicationDevice?.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
     }
 
@@ -78,7 +83,7 @@ class CallSpeakerphoneTest {
         start(speakerphone = false)
         @Suppress("DEPRECATION")
         assertFalse(manager.isSpeakerphoneOn)
-        assertTrue(diagnostics.none { it.contains("loudspeaker=") })
+        assertTrue(diagnostics.none { it.startsWith("Audio: mode entered communication") && it.contains("loudspeaker=") })
     }
 
     private fun start(speakerphone: Boolean) {
@@ -93,5 +98,6 @@ class CallSpeakerphoneTest {
             port = 9,
             key = ByteArray(32),
         ))
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
     }
 }

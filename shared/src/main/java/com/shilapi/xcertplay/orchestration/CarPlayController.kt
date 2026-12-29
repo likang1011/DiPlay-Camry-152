@@ -174,12 +174,18 @@ class CarPlayController(
     private val locationProvider: Iap2LocationProvider? = null,
     private val vehicleStatusProvider: com.shilapi.xcertplay.transport.VehicleStatusProvider? = null,
 ) : Closeable {
+    private val navigationToken = Any()
+
     init {
         require(!config.locationReportingEnabled || locationProvider != null) {
             "A location provider is required when location reporting is enabled"
         }
         WifiScanPause.restoreIfNeeded(context.applicationContext)
-        BydNavigationOutputs.start(context.applicationContext)
+        synchronized(navigationLock) {
+            if (navigationOwner != null && navigationOwner !== navigationToken) BydNavigationOutputs.endNow()
+            navigationOwner = navigationToken
+            BydNavigationOutputs.start(context.applicationContext)
+        }
         BydNavigationOutputs.setClusterStreamControl(::applyClusterUi)
     }
 
@@ -230,6 +236,7 @@ class CarPlayController(
     private var permissionPollGeneration = 0
     private var reenumerationAttempts = 0
     @Volatile private var wiredDeviceName: String? = null
+    fun ownsWiredDevice(name: String): Boolean = wiredDeviceName == name
     private val usbAdbGrantAttempts = mutableSetOf<String>()
     private val pendingUsbAdbGrants = mutableSetOf<String>()
     private var lastReportedStatus: CarPlayStatus? = null
@@ -369,8 +376,12 @@ class CarPlayController(
             if (currentCornerMask?.session !== session) currentCornerMask = null
             val replacement = activeSession !== session
             if (replacement) {
-                BydNavigationOutputs.start(appContext)
-                BydNavigationOutputs.carPlaySessionStarted()
+                synchronized(navigationLock) {
+                    if (!closed && navigationOwner === navigationToken) {
+                        BydNavigationOutputs.start(appContext)
+                        BydNavigationOutputs.carPlaySessionStarted()
+                    }
+                }
                 com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(true)
                 // The gear may have changed since /info.
                 if (videoListener != null) {
@@ -401,7 +412,11 @@ class CarPlayController(
             if (activeSession === session) {
                 activeSession = null
                 synchronized(albumReplayLock) { initialArtworkReplay = null }
-                BydNavigationOutputs.endNow(preserveTurnOverlay = !closed && config.transport == CarPlayTransport.WIRELESS)
+                synchronized(navigationLock) {
+                    if (navigationOwner === navigationToken) {
+                        BydNavigationOutputs.endNow(preserveTurnOverlay = !closed && config.transport == CarPlayTransport.WIRELESS)
+                    }
+                }
                 BydBluetoothSuspend.resume(appContext, this@CarPlayController) { debugLog(it) }
                 com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(false)
                 videoListener?.onVideoSessionEnded()
@@ -728,7 +743,12 @@ class CarPlayController(
         val teardownStarted = System.nanoTime()
         connectionDiagnostic("teardown begin transport=${config.transport}")
         videoGate?.close()
-        BydNavigationOutputs.endNow()
+        synchronized(navigationLock) {
+            if (navigationOwner === navigationToken) {
+                navigationOwner = null
+                BydNavigationOutputs.endNow()
+            }
+        }
         com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(false)
         BydNavigationOutputs.clearClusterStreamControl(::applyClusterUi)
         closeReceivers()
@@ -869,7 +889,10 @@ class CarPlayController(
 
     // HUD (SOME/IP) and cluster (AMap broadcast) keep separate state so one failing cannot stall the other.
     private fun onRouteFrame(frame: com.shilapi.xcertplay.iap2.wire.Iap2Frame) {
-        BydNavigationOutputs.onFrame(frame)
+        synchronized(navigationLock) {
+            if (closed || navigationOwner !== navigationToken) return
+            BydNavigationOutputs.onFrame(frame)
+        }
         com.shilapi.xcertplay.glance.CarPlayGlance.onFrame(frame)
         synchronized(playbackStatus) {
             val previousPlaying = playbackStatus.playing
@@ -3231,6 +3254,10 @@ class CarPlayController(
     }
 
     companion object {
+        // HUD outputs are process-wide. A replaced controller may still receive teardown callbacks.
+        private val navigationLock = Any()
+        private var navigationOwner: Any? = null
+
         const val CONNECTION_DIAGNOSTIC_PREFIX = "CONNECTION_DIAGNOSTIC"
         private const val TRACE_LOG_TAG = "DiPlayTrace"
         // Indices in the telephony HID report (AirPlayHid.telephonyDescriptor).

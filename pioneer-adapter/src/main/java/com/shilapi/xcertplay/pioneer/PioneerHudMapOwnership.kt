@@ -27,13 +27,14 @@ class PioneerHudMapOwnership(context: Context) {
 
     fun maintain(active: Boolean) { filter.maintain(active && runCatching { source() in 0..1 }.getOrDefault(false)) }
 
-    fun acquire(): Boolean = try {
+    fun acquire(allowDirect: Boolean = false): Boolean = try {
         val selected = source()
         check(selected in 0..1) { "Unsupported navigation source" }
         filter.maintain(true)
-        held = filter.ready()
+        val ready = filter.ready()
+        held = ready || allowDirect
         heldSource = if (held) selected else null
-        state = if (held) "exclusive_navigation_filter" else "waiting_for_navigation_filter"
+        state = if (ready) "exclusive_navigation_filter" else if (held) "fallback_direct" else "waiting_for_navigation_filter"
         error = null; exceptionChain = null
         held
     } catch (failure: Exception) {
@@ -41,7 +42,7 @@ class PioneerHudMapOwnership(context: Context) {
         exceptionChain = android.util.Log.getStackTraceString(failure).take(4096); false
     }
 
-    fun mayClear(): Boolean = held && filter.ready()
+    fun mayClear(): Boolean = held && (filter.ready() || state == "fallback_direct")
     fun release() { filter.release(); held = false; heldSource = null; state = "released"; error = null; exceptionChain = null }
     fun meterType(): Int = if ((heldSource ?: source()) == 0) 2 else 1
     private fun source(): Int {

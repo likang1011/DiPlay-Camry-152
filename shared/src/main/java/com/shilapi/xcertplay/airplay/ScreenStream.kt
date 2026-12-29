@@ -9,8 +9,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -44,9 +42,9 @@ class ScreenStream(
     private val closed = AtomicBoolean(false)
     private val frameCounter = AtomicLong(0)
     private val firstFrameLogged = AtomicBoolean(false)
-    private var server: ServerSocket? = null
-    private var socket: Socket? = null
-    private var thread: Thread? = null
+    @Volatile private var server: ServerSocket? = null
+    @Volatile private var socket: Socket? = null
+    private val incoming = ScreenInbox<Incoming> { it.body.size }
     @Volatile private var listener: Listener = object : Listener {}
 
     fun listen(listener: Listener): Int {
@@ -55,7 +53,11 @@ class ScreenStream(
         bound.reuseAddress = true
         bound.bind(InetSocketAddress(InetAddress.getByName("::"), 0))
         server = bound
-        thread = Thread({ accept(bound) }, "airplay-screen").apply { isDaemon = true; start() }
+        if (closed.get()) {
+            safeClose(bound)
+            error("Screen stream already closed")
+        }
+        Thread({ accept(bound) }, "airplay-screen").apply { isDaemon = true; start() }
         return bound.localPort
     }
 
@@ -63,16 +65,17 @@ class ScreenStream(
         if (!closed.compareAndSet(false, true)) return
         safeClose(socket)
         safeClose(server)
-        thread?.interrupt()
+        incoming.finish(cancel = true)
     }
 
     private fun accept(bound: ServerSocket) {
         try {
             val accepted = bound.acceptFrom(expectedPeer) { onDiagnostic("Video: rejected sender outside the control session") }
+            socket = accepted
+            if (closed.get()) return safeClose(accepted)
             accepted.tcpNoDelay = true
             accepted.receiveBufferSize = 256 * 1024
             accepted.sendBufferSize = 256 * 1024
-            socket = accepted
             run(accepted)
         } catch (error: Exception) {
             if (!closed.get()) listener.onClosed(error)
@@ -91,25 +94,22 @@ class ScreenStream(
         onDiagnostic(NativeChacha.comparisonReport())
         // Decrypt stays off this thread. A 30–60 ms open used to stop the socket read, the 64 KB
         // window filled, and the phone paused for a few hundred milliseconds.
-        val incoming = ArrayBlockingQueue<Incoming?>(16)
         val worker = Thread({
             VideoPipelineTrace.registerThread("screen-decrypt")
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY) }
             try {
-                while (true) {
-                    val item = incoming.poll(100, TimeUnit.MILLISECONDS)
-                    if (item != null) {
+                while (!closed.get()) {
+                    if (!incoming.consume { item ->
+                        if (closed.get()) return@consume
                         val waitNs = System.nanoTime() - item.arrivalNanos
                         stats.queued(waitNs, incoming.size)
                         VideoPipelineTrace.slow("decrypt-queue", waitNs)
                         onMessage(item.header, item.body, stats, item.arrivalNanos)
-                    }
-                    else if (closed.get() && incoming.isEmpty()) break
+                    }) break
                 }
             } catch (error: Exception) {
                 failure.compareAndSet(null, error)
-                closed.set(true)
-                incoming.clear()
+                incoming.finish(cancel = true)
                 safeClose(sock)
             }
         }, "airplay-screen-decrypt").apply { isDaemon = true; start() }
@@ -118,35 +118,37 @@ class ScreenStream(
             while (!closed.get()) {
                 stats.reading()
                 val header = readFully(input, HEADER_LEN) ?: break
-                val headerDone = System.nanoTime()
                 val bodySize = readU32Le(header, 0)
-                if (bodySize > MAX_BODY) break
-                val body = readFully(input, bodySize) ?: break
-                val arrivalNanos = System.nanoTime()
-                VideoPipelineTrace.slow("body-read", arrivalNanos - headerDone)
-                if (VideoPipelineTrace.enabled && (header[OPCODE_OFFSET].toInt() and 0xff) == OP_VIDEO_FRAME && bodySize > 0) {
-                    timeline.frame(ScreenCodec.senderNanos(header), arrivalNanos)
-                }
-                stats.received(HEADER_LEN + bodySize)
-                val queuedItem = Incoming(header, body, arrivalNanos)
-                while (!closed.get()) {
-                    if (incoming.offer(queuedItem, 100, TimeUnit.MILLISECONDS)) break
-                }
-                VideoPipelineTrace.slow("receive-backpressure", System.nanoTime() - arrivalNanos)
+                if (bodySize !in 0..MAX_BODY) break
+                val start = System.nanoTime()
+                if (!incoming.read(bodySize) {
+                        val readStart = System.nanoTime()
+                        VideoPipelineTrace.slow("receive-backpressure", readStart - start)
+                        val body = readFully(input, bodySize) ?: return@read null
+                        val arrivalNanos = System.nanoTime()
+                        VideoPipelineTrace.slow("body-read", arrivalNanos - readStart)
+                        if (VideoPipelineTrace.enabled && (header[OPCODE_OFFSET].toInt() and 0xff) == OP_VIDEO_FRAME && bodySize > 0) {
+                            timeline.frame(ScreenCodec.senderNanos(header), arrivalNanos)
+                        }
+                        stats.received(HEADER_LEN + bodySize)
+                        Incoming(header, body, arrivalNanos)
+                    }) break
                 stats.processed()
             }
         } catch (error: Exception) {
             failure.compareAndSet(null, error)
         } finally {
-            val stoppedByUser = closed.get()
-            closed.set(true)
+            incoming.finish(cancel = closed.get())
             safeClose(sock)
-            worker.join(2_000)
+            // EOF drains in order. Explicit close must not pin the reader behind a stalled listener.
+            do {
+                worker.join(2_000)
+            } while (worker.isAlive && !closed.get())
             timeline.flush(System.nanoTime())
             stats.flush(ended = true)
             probe.close()
             if (socket === sock) socket = null
-            if (!stoppedByUser) listener.onClosed(failure.get())
+            if (!closed.get()) listener.onClosed(failure.get())
         }
     }
 
@@ -164,6 +166,7 @@ class ScreenStream(
                         VideoPipelineTrace.slow("decrypt", duration)
                         frameCounter.incrementAndGet()
                     }
+                if (closed.get()) return
                 if (firstFrameLogged.compareAndSet(false, true)) {
                     onDiagnostic(
                         "video first decrypted frame sealed=${body.size} plain=${payload.size} " +
@@ -176,13 +179,14 @@ class ScreenStream(
                     )
                     onDiagnostic("Video: decryption chacha=${AirPlayCrypto.chachaImplementation}")
                 }
-                listener.onFrame(ScreenCodec.lengthPrefixedToAnnexB(payload), ScreenCodec.senderNanos(header), arrivalNanos)
+                val frame = ScreenCodec.lengthPrefixedToAnnexB(payload)
+                if (!closed.get()) listener.onFrame(frame, ScreenCodec.senderNanos(header), arrivalNanos)
             }
             OP_VIDEO_CONFIG -> {
                 val (codec, codecData) = ScreenCodec.detectConfig(body)
                 Log.i(TAG, "video codec config codec=$codec body=${body.size} data=${codecData.size}")
-                listener.onCodec(codec)
-                listener.onConfig(codecData)
+                if (!closed.get()) listener.onCodec(codec)
+                if (!closed.get()) listener.onConfig(codecData)
             }
         }
     }

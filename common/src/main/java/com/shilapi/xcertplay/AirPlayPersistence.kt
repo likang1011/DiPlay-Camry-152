@@ -582,6 +582,11 @@ object AirPlayPersistence {
             .getBoolean(KEY_AUTO_START_ON_BOOT, false)
 
     fun saveAutoStartOnBoot(context: Context, enabled: Boolean) {
+        val pm = context.packageManager
+        pm.setComponentEnabledSetting(android.content.ComponentName(context, BootReceiver::class.java),
+            if (enabled) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            android.content.pm.PackageManager.DONT_KILL_APP)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_AUTO_START_ON_BOOT, enabled)
             .apply()

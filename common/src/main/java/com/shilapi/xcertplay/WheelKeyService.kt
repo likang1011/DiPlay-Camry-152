@@ -159,6 +159,7 @@ class WheelKeyService : AccessibilityService() {
     override fun onInterrupt() { settingsChanged() }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (CamryNavigationRuntime.key(event)) return true
         lastObservedDoubleSiriEvent = null
         val kept = handleKey(event)
         // A held key repeats many times a second; its first press is the evidence.

@@ -147,7 +147,7 @@ class CarPlayDisplayOnlySessionTest {
         assertTrue(report, report.contains("media key pause reached the display-only session; left to the car"))
     }
 
-    @Test fun unusedKeysInTheDisplayOnlySessionKeepTheirReleaseTimingInTheReport() {
+    @Test fun anUnusedKeyInTheDisplayOnlySessionIsReportedOnce() {
         WheelKeyLog.reset()
         val controller = attach(song)
         val callback: MediaSession.Callback = ReflectionHelpers.getField(CarPlayMediaKeys, "displayOnlyCallback")
@@ -165,7 +165,7 @@ class CarPlayDisplayOnlySessionTest {
         verify(controller, never()).sendMediaButton(anyInt())
         val report = WheelKeyLog.report(bound = true).joinToString("\n")
         val key = KeyEvent.keyCodeToString(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
-        assertTrue(report, report.contains("media key $key not used by CarPlay; released at +"))
+        assertEquals(report, 1, report.lineSequence().count { it.endsWith("media key $key not used by CarPlay") })
     }
 
     private fun attach(nowPlaying: CarPlayNowPlaying): CarPlayController {

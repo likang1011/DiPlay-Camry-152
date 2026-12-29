@@ -4,15 +4,18 @@ Instructions for coding agents that work on DiPlay.
 
 ## Checks
 
-Run the CI command from `.github/workflows/android.yml` before you report a change as done:
+For Camry, run all four debug unit-test suites and all three Lint tasks first:
 
 ```sh
-./gradlew :shared:testDebugUnitTest :common:testDebugUnitTest :home:testDebugUnitTest \
-  :mobile:lintDebug :home:lintDebug :maphost:lintDebug \
-  :mobile:assembleDebug :home:assembleDebug :maphost:assembleDebug
+./gradlew -PdiplayCarAbiOnly=true :shared:testDebugUnitTest :common:testDebugUnitTest \
+  :pioneer-adapter:testDebugUnitTest :home:testDebugUnitTest \
+  :mobile:lintDebug :home:lintDebug :maphost:lintDebug
 ```
 
 Set `ANDROID_HOME` or `local.properties` if Gradle cannot find the SDK.
+
+Build the ARMv7 APK in a separate invocation only after these checks pass on
+the same source state. A failed or blocked check keeps APK assembly gated.
 
 ## Adding or moving a setting
 

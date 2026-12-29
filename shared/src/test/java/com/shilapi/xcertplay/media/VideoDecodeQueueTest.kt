@@ -5,6 +5,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoDecodeQueueTest {
+    @Test fun accountingTracksChainBoundariesOutOfOrderTimestampsAndAllRemovalPaths() {
+        val queue = VideoDecodeQueue(maxFrames = 3, maxBytes = 6)
+        fun frame(time: Long) = VideoJob.Frame(ByteArray(2), time)
+        queue.offer(frame(8))
+        queue.offer(frame(3))
+        queue.offer(VideoJob.RefreshPicture)
+        queue.offer(frame(9))
+        assertEquals(VideoDecodeQueue.Backlog(2, 8L), queue.backlogAfterCurrent())
+        queue.poll(0)
+        assertEquals(VideoDecodeQueue.Backlog(1, 3L), queue.backlogAfterCurrent())
+        queue.discardCurrentChain()
+        assertSame(VideoJob.RefreshPicture, queue.poll(0))
+        assertEquals(VideoDecodeQueue.Backlog(1, 9L), queue.backlogAfterCurrent())
+        queue.offer(frame(10))
+        queue.offer(frame(11))
+        assertEquals(VideoDecodeQueue.Backlog(3, 11L), queue.backlogAfterCurrent())
+        queue.drain()
+        queue.offer(frame(12))
+        queue.discardFrames()
+        repeat(3) { queue.offer(frame(13)) }
+        assertEquals(VideoDecodeQueue.Backlog(3, 13L), queue.backlogAfterCurrent())
+    }
+
     @Test fun lostReferenceChainWaitsForSuccessfullyQueuedKeyframe() {
         val chain = VideoReferenceChain()
         val predicted = byteArrayOf(0, 0, 0, 1, 0x41, 1)

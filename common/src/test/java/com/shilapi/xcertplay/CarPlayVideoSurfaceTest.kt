@@ -6,23 +6,24 @@ import org.junit.Test
 
 class CarPlayVideoSurfaceTest {
     @Test fun windowCapabilityKeepsTexturesAndSelectsFallbackWithoutHardwareAcceleration() {
-        assertEquals(CarPlayVideoSurfaceMode.TEXTURE, carPlayVideoSurfaceMode(true))
-        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(false))
+        assertEquals(CarPlayVideoSurfaceMode.TEXTURE, carPlayVideoSurfaceMode(true, directVideoOutput = false))
+        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(false, directVideoOutput = false))
     }
 
     @Test fun smoothVideoAlwaysSelectsTheSurfaceViewItsTimestampsNeed() {
-        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(true, smoothVideo = true))
-        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(false, smoothVideo = true))
+        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(true, smoothVideo = true, directVideoOutput = false))
+        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(false, smoothVideo = true, directVideoOutput = false))
     }
 
     @Test fun directVideoOutputSelectsTheSurfaceView() {
+        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(true))
         assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(true, directVideoOutput = true))
         assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(false, directVideoOutput = true))
     }
 
     @Test fun aTextureUnsafeDecoderSelectsTheSurfaceView() {
-        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(true, textureUnsafeDecoder = true))
-        assertEquals(CarPlayVideoSurfaceMode.TEXTURE, carPlayVideoSurfaceMode(true, textureUnsafeDecoder = false))
+        assertEquals(CarPlayVideoSurfaceMode.SURFACE, carPlayVideoSurfaceMode(true, directVideoOutput = false, textureUnsafeDecoder = true))
+        assertEquals(CarPlayVideoSurfaceMode.TEXTURE, carPlayVideoSurfaceMode(true, directVideoOutput = false, textureUnsafeDecoder = false))
     }
 
     @Test fun theFfmpegCodec2DecoderTheRaspberryPiPicksIsTextureUnsafe() {

@@ -331,6 +331,8 @@ class SmoothVideoHostLifecycleTest {
     }
 
     private fun allowStartup(target: CarPlayHostActivity = activity) {
+        // This fixture bypasses onCreate, which normally loads the output setting.
+        setField(target, "directVideoOutput", AirPlayPersistence.loadDirectVideoOutput(target))
         setField(target, "airPlayIdentity", AirPlayIdentity.generate())
         setField(target, "mfiTarget", MfiTarget.LOCAL)
         setField(target, "vpnReady", true)

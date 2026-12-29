@@ -112,9 +112,9 @@ class BufferedMusicClockTrimTest {
 
     private class RendererWithModelledDecoder(format: AudioFormat, startMs: Int, drift: Double, reports: MutableList<String>) {
         private val type = Class.forName("com.shilapi.xcertplay.media.AudioRenderer")
-        private val renderer = type.declaredConstructors.single { it.parameterCount == 13 }.apply { isAccessible = true }
-            .newInstance(format, false, false, 0, 0, AudioFocusCoordinator(null, false), 0, startMs,
-                { line: String -> reports += line }, 0L, false, null, false)
+        private val renderer = type.declaredConstructors.single { !it.isSynthetic }.apply { isAccessible = true }
+            .newInstance(format, false, com.shilapi.xcertplay.media.EnforcedAudioChannel.NORMAL, false, 0, 0, AudioFocusCoordinator(null, false), 0, startMs,
+                { line: String -> reports += line }, 0L, false, null, false, "usb", false, { false })
         private val createdMs = SystemClock.uptimeMillis()
         private val packets: LinkedBlockingQueue<*>
         private val track: AudioTrack
@@ -123,6 +123,8 @@ class BufferedMusicClockTrimTest {
 
         init {
             field("started").set(renderer, true)
+            // These simulations specifically exercise the opt-in drift compensation.
+            field("wiredAudioClockTrimEnabled").setBoolean(renderer, true)
             method("createTrack").invoke(renderer)
             packets = field("queue").get(renderer) as LinkedBlockingQueue<*>
             track = field("track").get(renderer) as AudioTrack

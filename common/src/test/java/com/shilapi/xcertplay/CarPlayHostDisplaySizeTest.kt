@@ -48,6 +48,8 @@ class CarPlayHostDisplaySizeTest {
 
     @Before fun setUp() {
         activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        // This fixture bypasses onCreate, which normally loads the output setting.
+        setField("directVideoOutput", AirPlayPersistence.loadDirectVideoOutput(activity))
         AirPlayPersistence.saveAdaptPipResolution(activity, false)
         AirPlayPersistence.saveHarmanFullscreen(activity, false)
         // Source-only tests have no provisioned local authentication identity.

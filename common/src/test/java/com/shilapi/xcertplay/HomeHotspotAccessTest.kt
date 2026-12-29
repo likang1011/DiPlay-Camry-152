@@ -49,6 +49,7 @@ class HomeHotspotAccessTest {
         WritePermission.allowed = false
         PlatformStart.calls.set(0)
         HotspotState.on = false
+        AirPlayPersistence.saveWirelessEnabled(context, true)
         AirPlayPersistence.saveWirelessHotspotMode(context, WirelessHotspotMode.MANUAL)
         AirPlayPersistence.saveManualHotspotSsid(context, "Car 5G")
         AirPlayPersistence.saveManualHotspotPassphrase(context, "12345678")

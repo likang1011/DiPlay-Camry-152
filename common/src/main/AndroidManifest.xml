@@ -170,6 +170,8 @@
                 android:resource="@xml/wheel_key_service" />
         </service>
 
+        <service android:name="com.shilapi.xcertplay.CamryBootService" android:exported="false" />
+
         <receiver
             android:name="com.shilapi.xcertplay.BootReceiver"
             android:enabled="false"

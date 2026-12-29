@@ -41,6 +41,7 @@ class ExistingWifiManager(
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
         ?: throw IllegalStateException("WifiManager is unavailable")
     private val lock = Any()
+    private var lossRevision = 0L
     private val invalidated = AtomicBoolean()
     private val lossGracePending = AtomicBoolean()
     @Volatile private var lossGraceThread: Thread? = null
@@ -55,7 +56,11 @@ class ExistingWifiManager(
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
-            if (network == selected) onSelectedNetworkLost()
+            val tracked = synchronized(lock) {
+                lossRevision++
+                network == selected
+            }
+            if (tracked) onSelectedNetworkLost()
         }
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -241,34 +246,23 @@ class ExistingWifiManager(
             try {
                 val deadlineNs = System.nanoTime() + lostGraceMillis * NANOS_PER_MILLISECOND
                 while (!closed && !invalidated.get() && !recovered) {
+                    // A replacement may disappear during either lookup, before it is selected.
+                    val revision = synchronized(lock) { lossRevision }
                     val replacement = findEquivalentLink()
                     if (replacement != null) {
-                        var staleAfterAdopt = false
-                        synchronized(lock) {
-                            if (!closed && !invalidated.get()) {
+                        val current = runCatching { connectivity.getLinkProperties(replacement) }.getOrNull()
+                        if (current != null && sameLink(current)) synchronized(lock) {
+                            if (!closed && !invalidated.get() && revision == lossRevision) {
                                 selected = replacement
-                                // Clear pending before releasing lock so a back-to-back onLost(replacement)
-                                // is never dropped while diagnostics run.
-                                if (lossGraceThread === Thread.currentThread()) lossGraceThread = null
+                                lossGraceThread = null
                                 lossGracePending.set(false)
                                 recovered = true
                                 diagnostic = "Existing Wi-Fi transient loss recovered iface=$interfaceName; same link returned, session kept"
                             }
                         }
-                        if (recovered) {
-                            val current = runCatching { connectivity.getLinkProperties(replacement) }.getOrNull()
-                            if (current != null && !sameLink(current)) {
-                                staleAfterAdopt = true
-                                recovered = false
-                                diagnostic = null
-                            }
-                        }
-                        if (staleAfterAdopt) break
-                    } else if (System.nanoTime() - deadlineNs >= 0L) {
-                        break
-                    } else {
-                        Thread.sleep(lostPollMillis)
                     }
+                    if (recovered || System.nanoTime() - deadlineNs >= 0L) break
+                    Thread.sleep(lostPollMillis)
                 }
             } catch (_: InterruptedException) {
                 // An interrupted wait restarts like a sustained loss (unless closed).

@@ -1232,6 +1232,7 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        CamryNavigationRuntime.resume(this)
         WheelKeyService.restoreIfNeeded(this)
         hostAppearanceResumed = true
         updateCallPopupGuard()
@@ -1703,6 +1704,7 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     // Hardware navigation belongs to the iPhone-rendered CarPlay UI, not Android View focus.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (CamryNavigationRuntime.key(event)) return true
         val physicalKey = Triple(event.deviceId, event.keyCode, event.scanCode)
         val downOrUp = event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP
         if (downOrUp && physicalKey in legacySiriPresses) {
@@ -1891,6 +1893,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        CamryNavigationRuntime.pause(this)
         cancelTemporarySystemBars()
         hostAppearanceResumed = false
         updateCallPopupGuard()
@@ -5544,6 +5547,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeAirPlaySession = session
+                    CamryRecovery.connected()
                     sink?.onSessionActive()
                     if (AirPlayPersistence.loadCamryAudioPlan(this@CarPlayHostActivity).disableAudioOutput) {
                         showDspAntiSilenceBanner()
@@ -5580,6 +5584,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     if (firstFrame) appendLog("Main video first frame rendered; cluster output may start")
                     ensureClusterPresentation()
                     if (!firstFrame) return@runOnUiThread
+                    CamryBootService.frame()
                     mainHandler.postDelayed({
                         if (controllerGeneration == restartGeneration && activeAirPlaySession === session &&
                             !shuttingDown.get() && CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) &&
@@ -5613,6 +5618,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     activeScreenStreamTypes.clear()
                     ClusterActivityOutput.setStreamActive(false)
                     setConnectionStage(R.string.carplay_session_ended_reconnecting)
+                    CamryRecovery.disconnected()
                     appendLog("AirPlay session ended; reconnecting from scratch")
                     reconnectAfterLoss("AirPlay session ended")
                 }
@@ -5664,6 +5670,11 @@ open class CarPlayHostActivity : ComponentActivity() {
         controllerGeneration: Int,
     ): (CarPlayStatus) -> Unit = report@{ status ->
         if (controllerGeneration != restartGeneration) return@report
+        when (status) {
+            CarPlayStatus.ConnectingControl, is CarPlayStatus.RunningControl, is CarPlayStatus.RunningWireless -> CamryBootService.handshake()
+            is CarPlayStatus.Failed -> CamryBootService.failure()
+            else -> Unit
+        }
         if (status is CarPlayStatus.RunningControl || status is CarPlayStatus.RunningWireless) {
             controlRunningCount++
             lossSinceControlRunning = false
@@ -5694,6 +5705,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (status is CarPlayStatus.Failed) showConnectionHelp(status)
         when (status) {
             is CarPlayStatus.Failed -> if (status.wifiResetRequired) {
+                if (hostAppearanceResumed) CamryRecovery.check(this, failed = true)
                 wifiRecoveryButton?.visibility = View.VISIBLE
             } else {
                 wifiRecoveryButton?.visibility = View.GONE
@@ -6267,6 +6279,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             startupRetryBudget.nextDelayMillis() else null
         if (startupFailure != null && startupDelay == null) {
             startupRetryStopped = true
+            if (hostAppearanceResumed) CamryRecovery.check(this, failed = true)
             startupRetryButton?.visibility = View.VISIBLE
             if (knownCause != null) {
                 setConnectionStage("${getString(ConnectionFailureGuidance.stage(knownCause))}\n" +
@@ -6613,6 +6626,12 @@ open class CarPlayHostActivity : ComponentActivity() {
 
     private fun shutdown(terminateProcess: Boolean, reason: String, completion: () -> Unit = {}) {
         if (!shuttingDown.compareAndSet(false, true)) { completion(); return }
+        if (CarPlayBackgroundSession.isOwner(this)) CamryBootService.manual()
+        pendingReconnect?.let { mainHandler.removeCallbacks(it) }
+        pendingReconnect = null
+        reconnectScheduled = false
+        reconnectWaitsForBluetooth = false
+        mainHandler.removeCallbacks(pollConfiguration)
         callPopupSessionReady = false
         updateCallPopupGuard()
         resetSidePanel()
@@ -6635,9 +6654,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             val clean = oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
             oldSink?.let(::closeRetiringSink)
             airPlayCommandExecutor.shutdown()
-            if (terminateProcess) {
-                applicationContext.stopService(Intent(applicationContext, CarPlayVpnService::class.java))
-            }
+            applicationContext.stopService(Intent(applicationContext, CarPlayVpnService::class.java))
             Log.i(TAG, "shutdown complete clean=$clean")
             applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
             teardownExecutor.shutdown()

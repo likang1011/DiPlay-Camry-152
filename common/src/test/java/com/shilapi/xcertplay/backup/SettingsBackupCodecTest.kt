@@ -228,7 +228,7 @@ class SettingsBackupCodecTest {
             .putBoolean("temporary_system_bars", true)
             .putBoolean("hevc_enabled", true)
             .putString("manual_hotspot_ssid", "car-ap")
-            .putFloat("ui_scale_percent", 100f)
+            .putInt("ui_scale_percent", 100)
             .apply()
         prefs("diplay_car_hotspot").edit().putBoolean("auto_enable", true).apply()
         val document = SettingsBackupCodec.export(context, "0.2.17")
@@ -237,7 +237,7 @@ class SettingsBackupCodecTest {
             .putBoolean("temporary_system_bars", false)
             .putBoolean("hevc_enabled", false)
             .putString("manual_hotspot_ssid", "changed")
-            .putFloat("ui_scale_percent", 120f)
+            .putInt("ui_scale_percent", 120)
             .apply()
         prefs("diplay_car_hotspot").edit().putBoolean("auto_enable", false).apply()
         val outcome = SettingsBackupCodec.import(context, document)
@@ -248,7 +248,7 @@ class SettingsBackupCodecTest {
         assertEquals(true, airplay.getBoolean("hevc_enabled", false))
         // The car's hotspot name is not part of a backup.
         assertEquals("changed", airplay.getString("manual_hotspot_ssid", ""))
-        assertEquals(100f, airplay.getFloat("ui_scale_percent", 0f))
+        assertEquals(100, airplay.getInt("ui_scale_percent", 0))
         assertEquals(true, prefs("diplay_car_hotspot").getBoolean("auto_enable", false))
         assertFalse(airplay.contains("identity_private"))
     }

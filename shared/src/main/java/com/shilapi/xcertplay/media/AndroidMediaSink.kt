@@ -2164,6 +2164,7 @@ private class AudioRenderer(
     private val trackChannels = if (oem401Zone) 2 else pcmChannels
     private val trackSampleRate = if (oem401Zone) 48_000 else format.sampleRate
     private val shapeOutput = oem401Zone && (trackChannels != pcmChannels || trackSampleRate != format.sampleRate)
+    private val shaper = if (shapeOutput) StereoPcmConverter(format.sampleRate, pcmChannels) else null
 
     private var trackAttributes: AudioAttributes? = null
     private var mappedChannel: AudioChannel? = null
@@ -2719,7 +2720,13 @@ private class AudioRenderer(
         val rtp = packet.rtp
         val timestampUs = sampleTimestampUs(packet.sample)
         when (format.codec) {
-            AudioCodecKind.LPCM -> writePcm(byteSwapS16(rtp.copyOfRange(12, rtp.size)))
+            AudioCodecKind.LPCM -> {
+                val length = rtp.size - 12
+                if (length <= 0 || length % (pcmChannels * 2) != 0) return
+                if (length > pcm.size) pcm = ByteArray(length)
+                copyNetworkPcm16(rtp, 12, pcm, length)
+                writePcm(pcm, 0, length)
+            }
             AudioCodecKind.AAC_LC -> {
                 val accessUnit = rtp.copyOfRange(12, rtp.size)
                 if (accessUnit.isNotEmpty()) {
@@ -2862,6 +2869,7 @@ private class AudioRenderer(
     }
 
     private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+        if (mappedChannel == AudioChannel.NAVIGATION && com.shilapi.xcertplay.hud.CamryGuidance.suppressPhone) return
         val track = track ?: return
         if (pioneerUsbAudio && !pioneerUsbReady()) {
             if (!waitedForUsb) {
@@ -2896,11 +2904,10 @@ private class AudioRenderer(
         val outData: ByteArray
         val outOffset: Int
         val outLength: Int
-        if (shapeOutput) {
-            val shaped = shapeForTrack(data, offset, length)
-            outData = shaped
+        if (shaper != null) {
+            outLength = shaper.convert(data, offset, length)
+            outData = shaper.output
             outOffset = 0
-            outLength = shaped.size
         } else {
             outData = data
             outOffset = offset
@@ -2983,41 +2990,6 @@ private class AudioRenderer(
                 reference.append(outData, outOffset + written - count, count, trackChannels, pending, System.nanoTime())
             }
         }
-    }
-
-    /**
-     * Resamples and channel-upmixes one PCM block into the track's fixed 48 kHz stereo shape for
-     * the Pioneer 401 direct path. Linear interpolation on the source clock; mono repeats each
-     * sample into both channels.
-     */
-    private fun shapeForTrack(data: ByteArray, offset: Int, length: Int): ByteArray {
-        val srcFrameBytes = pcmChannels * 2
-        val srcFrames = length / srcFrameBytes
-        if (srcFrames <= 0) return ByteArray(0)
-        val dstFrames = ((srcFrames.toLong() * trackSampleRate + format.sampleRate - 1) / format.sampleRate).toInt()
-        val out = ByteArray(dstFrames * trackChannels * 2)
-        val step = format.sampleRate.toDouble() / trackSampleRate
-        for (frame in 0 until dstFrames) {
-            val sourcePos = frame * step
-            val index = sourcePos.toInt()
-            val frac = sourcePos - index
-            val base = offset + index * srcFrameBytes
-            for (channel in 0 until trackChannels) {
-                val srcChannel = if (pcmChannels == 1) 0 else channel
-                val current = readSample(data, base, srcChannel, pcmChannels)
-                val next = if (index + 1 < srcFrames) readSample(data, base + srcFrameBytes, srcChannel, pcmChannels) else current
-                val value = current + ((next - current) * frac).toInt()
-                val outIndex = (frame * trackChannels + channel) * 2
-                out[outIndex] = value.toByte()
-                out[outIndex + 1] = (value ushr 8).toByte()
-            }
-        }
-        return out
-    }
-
-    private fun readSample(data: ByteArray, frameOffset: Int, channel: Int, channels: Int): Int {
-        val index = frameOffset + channel * 2
-        return (data[index].toInt() and 0xff) or (data[index + 1].toInt() shl 8)
     }
 
     private fun startPlayback(track: AudioTrack) {
@@ -3202,15 +3174,6 @@ private class AudioRenderer(
             data[position] = scaled.toByte()
             data[position + 1] = (scaled shr 8).toByte()
         }
-    }
-
-    private fun byteSwapS16(source: ByteArray): ByteArray {
-        for (index in 0 until source.size - 1 step 2) {
-            val tmp = source[index]
-            source[index] = source[index + 1]
-            source[index + 1] = tmp
-        }
-        return source
     }
 
     @Synchronized

@@ -26,8 +26,9 @@ class WiredStartAgainTest {
     }
 
     // #888, #890: the link was open before the request, so the iPhone's own attempt got through.
-    @Test fun aLinkOpenBeforeTheRequestIsNotAskedAgain() {
-        assertEquals(StartAgain.DONE, decide(now = 10 * second, opened = 3 * second, sent = 5 * second))
+    @Test fun aLinkOpenBeforeTheRequestWaitsThroughTheInitialConnectionWindow() {
+        assertEquals(StartAgain.WAIT, decide(now = 15 * second - 1, opened = 3 * second, sent = 5 * second))
+        assertEquals(StartAgain.SEND, decide(now = 15 * second, opened = 3 * second, sent = 5 * second))
     }
 
     @Test fun anActiveSessionEndsTheQuestion() {

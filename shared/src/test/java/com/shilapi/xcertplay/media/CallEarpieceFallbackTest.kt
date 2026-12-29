@@ -54,11 +54,13 @@ class CallEarpieceFallbackTest {
 
     @After fun tearDown() {
         sink.close()
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         ShadowAudioRecord.clearSource()
     }
 
     @Test fun aCallOnTheEarpieceMovesToTheLoudspeakerOnceAndTheEndOfTheCallTakesItBack() {
         startCall()
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         val renderer = callRenderer()
         route(renderer, earpiece)
         @Suppress("DEPRECATION")
@@ -68,12 +70,14 @@ class CallEarpieceFallbackTest {
             diagnostics.filter { it.startsWith("Audio: call routed") })
 
         sink.onMicrophoneStopped(telephony)
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         @Suppress("DEPRECATION")
         assertFalse(manager.isSpeakerphoneOn)
     }
 
     @Test fun aCallOnTheLoudspeakerIsLeftAlone() {
         startCall()
+        assertTrue(MicrophoneLifecycleWorker.runAndWait(5_000))
         route(callRenderer(), speaker)
         @Suppress("DEPRECATION")
         assertFalse(manager.isSpeakerphoneOn)

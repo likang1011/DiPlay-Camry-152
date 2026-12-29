@@ -1021,4 +1021,11 @@
     <string name="dsp_anti_silence_hint">يتم تمرير الصوت إلى بلوتوث DSP. إذا لم يوجد صوت، تحقق من مخرج بلوتوث iPhone.</string>
     <string name="dsp_fallback_401_button">العودة إلى سماعات السيارة</string>
     <string name="dsp_ios_guide_body">1. اختصارات iOS: أنشئ تحكمًا تلقائيًا عند اتصال CarPlay -&gt; تعيين وجهة التشغيل إلى بلوتوث DSP.\n2. ضبط DSP: استخدم تنبيه ACC REM وتجنب SIG فقط، واضبط تأخير تبديل المصدر على 1.5-2.0 ثانية، وفعّل وضع Mix لتنبيهات السيارة.</string>
+    <string name="camry_nav_choice_title">Choose navigation guidance</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">Head-unit Amap</string>
+    <string name="camry_recovery_parked_minutes">Parked %1$d min</string>
+    <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
+    <string name="camry_recovery_continue">Continue navigation</string>
+    <string name="camry_recovery_cruise_only">Cruise only</string>
 </resources>

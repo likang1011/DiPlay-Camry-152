@@ -972,4 +972,11 @@
     <string name="dsp_anti_silence_hint">Звук выводится через Bluetooth DSP. Если тихо, проверьте выход Bluetooth на iPhone.</string>
     <string name="dsp_fallback_401_button">Вернуться к динамикам авто</string>
     <string name="dsp_ios_guide_body">1. Быстрые команды iOS: создайте автоматизацию при подключении CarPlay -&gt; Направить воспроизведение на ваш Bluetooth DSP.\n2. Настройка DSP: используйте пробуждение ACC REM (избегайте только SIG), задержку переключения источника 1,5–2,0 с и включите режим Mix для штатных сигналов.</string>
+    <string name="camry_nav_choice_title">Choose navigation guidance</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">Head-unit Amap</string>
+    <string name="camry_recovery_parked_minutes">Parked %1$d min</string>
+    <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
+    <string name="camry_recovery_continue">Continue navigation</string>
+    <string name="camry_recovery_cruise_only">Cruise only</string>
 </resources>

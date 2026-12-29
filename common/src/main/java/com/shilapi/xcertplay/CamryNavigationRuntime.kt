@@ -8,32 +8,50 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
+import com.shilapi.xcertplay.host.R
+import com.shilapi.xcertplay.hud.AmapMonitorEffect
+import com.shilapi.xcertplay.hud.AmapRouteMonitor
+import com.shilapi.xcertplay.hud.AmapRouteState
 import com.shilapi.xcertplay.hud.CamryGuidance
 import com.shilapi.xcertplay.hud.CamryRoutes
 import com.shilapi.xcertplay.hud.NavigationSource.AMAP
 import com.shilapi.xcertplay.hud.NavigationSource.CARPLAY
+import com.shilapi.xcertplay.hud.NavigationStateSnapshot
 import com.shilapi.xcertplay.hud.RouteChoice
 import java.lang.ref.WeakReference
 
 /** One process-local owner. Broadcasts never authorize a destination or start another app. */
 internal object CamryNavigationRuntime {
+    private const val CHOICE_TIMEOUT_MS = 15_000L
+    internal const val AMAP_SEND_ACTION = "AUTONAVI_STANDARD_BROADCAST_SEND"
+    internal const val AMAP_RECV_ACTION = "AUTONAVI_STANDARD_BROADCAST_RECV"
+
     private val main = Handler(Looper.getMainLooper())
     private val routes = CamryRoutes()
-    private var phone = 0L
-    private var map = 0L
+    private var monitor = AmapRouteMonitor()
+    internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
+
+    private var phoneRouteToken = 0L
+    private var amapRouteToken = 0L
     private var registered: Context? = null
     private var foreground = WeakReference<Activity>(null)
+
     @Volatile private var dialog: AlertDialog? = null
     @Volatile private var shown: RouteChoice? = null
+    private var pendingChoice: RouteChoice? = null
+    private var pendingChoiceDeadlineMs = 0L
     private var index = 0
-    @Volatile private var mapKnown = false
-    private val timeout = Runnable { dialog?.cancel() }
+    private var mapVisible = false
+
+    private val choiceTimeout = Runnable { expirePendingChoice() }
+    private val monitorTick = Runnable { evaluateMonitor() }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != "AUTONAVI_STANDARD_BROADCAST_SEND") return
+            if (intent.action != AMAP_SEND_ACTION) return
             runCatching {
                 when (intent.getIntExtra("KEY_TYPE", -1)) {
                     10001 -> {
@@ -52,92 +70,216 @@ internal object CamryNavigationRuntime {
         }
     }
 
+    @Synchronized fun configureMonitorForTest(
+        customMonitor: AmapRouteMonitor = AmapRouteMonitor(),
+        customClock: () -> Long = { SystemClock.elapsedRealtime() },
+    ) {
+        monitor = customMonitor
+        clock = customClock
+    }
+
     @Synchronized fun attach(context: Context) {
         if (registered != null) return
         val app = context.applicationContext
-        ContextCompat.registerReceiver(app, receiver, IntentFilter("AUTONAVI_STANDARD_BROADCAST_SEND"),
-            ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(
+            app,
+            receiver,
+            IntentFilter(AMAP_SEND_ACTION),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         registered = app
     }
 
     @Synchronized fun detach() {
         registered?.let { runCatching { it.unregisterReceiver(receiver) } }
         registered = null
-        routes.finish(AMAP, map)
-        routes.finish(CARPLAY, phone)
-        mapKnown = false
+        main.removeCallbacks(monitorTick)
+        main.removeCallbacks(choiceTimeout)
+        routes.finish(AMAP, amapRouteToken)
+        routes.finish(CARPLAY, phoneRouteToken)
+        monitor.reset()
+        pendingChoice = null
+        pendingChoiceDeadlineMs = 0L
         changed()
     }
 
     @Synchronized fun mapRoute(active: Boolean) {
         if (registered == null) return
-        val wasKnown = mapKnown
-        mapKnown = true
-        if (routes.active(AMAP) == active) {
-            if (!wasKnown) changed()
-            return
+        val now = clock()
+        val prevState = monitor.state
+        if (active) monitor.onAmapActive(now) else monitor.onAmapIdleOrEnded(ended = true)
+        val alreadyMatches = routes.active(AMAP) == active
+        if (!alreadyMatches) {
+            if (active) amapRouteToken = routes.start(AMAP) else routes.finish(AMAP, amapRouteToken)
         }
-        if (active) map = routes.start(AMAP) else routes.finish(AMAP, map)
-        changed()
+        scheduleMonitorLocked(now)
+        if (!alreadyMatches || prevState != monitor.state) changed()
     }
 
     @Synchronized fun phoneRoute(active: Boolean) {
-        if (routes.active(CARPLAY) == active) return
-        if (active) phone = routes.start(CARPLAY) else routes.finish(CARPLAY, phone)
-        changed()
+        val now = clock()
+        val alreadyMatches = routes.active(CARPLAY) == active
+        if (!alreadyMatches) {
+            if (active) phoneRouteToken = routes.start(CARPLAY) else routes.finish(CARPLAY, phoneRouteToken)
+        }
+        if (active && monitor.onPhoneNavigationStarted(now) == AmapMonitorEffect.PROBE_AMAP) {
+            probeAmapStatusLocked()
+        }
+        scheduleMonitorLocked(now)
+        if (!alreadyMatches) changed()
     }
 
-    fun yieldsToMap() = routes.owner == AMAP
-    fun directAllowed() = mapKnown && routes.owner == CARPLAY && !routes.active(AMAP)
+    @Synchronized fun evaluateMonitor() {
+        val now = clock()
+        when (monitor.evaluate(now)) {
+            AmapMonitorEffect.NONE -> Unit
+            AmapMonitorEffect.PROBE_AMAP -> probeAmapStatusLocked()
+            AmapMonitorEffect.AMAP_EXPIRED -> {
+                routes.finish(AMAP, amapRouteToken)
+                changed()
+            }
+            AmapMonitorEffect.STATE_CHANGED -> changed()
+        }
+        scheduleMonitorLocked(now)
+    }
+
+    @Synchronized fun snapshot(): NavigationStateSnapshot {
+        val owner = routes.owner
+        val amapActive = routes.active(AMAP)
+        val phoneActive = routes.active(CARPLAY)
+        val amapState = monitor.state
+        val directAllowed = monitor.allowsDirectForCarPlay() && owner == CARPLAY && !amapActive
+        val suppressPhone = owner == AMAP && phoneActive
+        return NavigationStateSnapshot(
+            amapState = amapState,
+            owner = owner,
+            amapActive = amapActive,
+            phoneActive = phoneActive,
+            directAllowed = directAllowed,
+            suppressPhone = suppressPhone,
+        )
+    }
+
+    fun yieldsToMap(): Boolean = snapshot().owner == AMAP
+    fun directAllowed(): Boolean = snapshot().directAllowed
+
+    private fun probeAmapStatusLocked() {
+        val ctx = registered ?: return
+        runCatching {
+            ctx.sendBroadcast(
+                Intent(AMAP_RECV_ACTION).putExtra("KEY_TYPE", 10019),
+            )
+        }
+    }
+
+    private fun scheduleMonitorLocked(now: Long) {
+        main.removeCallbacks(monitorTick)
+        val delay = monitor.nextCheckDelayMs(now) ?: return
+        if (registered != null) main.postDelayed(monitorTick, delay)
+    }
 
     private fun changed() {
-        CamryGuidance.suppressPhone = yieldsToMap() && routes.active(CARPLAY)
+        val snap = snapshot()
+        CamryGuidance.suppressPhone = snap.suppressPhone
         main.post {
-            syncAudio()
-            if (routes.owner != null) CamryRecovery.connected()
+            syncAudio(snap)
+            if (snap.owner != null) CamryRecovery.connected()
             present()
         }
     }
 
-    private var mapVisible = false
     fun foregroundPackage(pkg: String) {
         if (CamryRecovery.port == null) return
         main.post {
             mapVisible = pkg == CamryBootService.MAP
-            syncAudio()
+            syncAudio(snapshot())
         }
     }
 
-    private fun syncAudio() {
-        CamryRecovery.port?.audioState(mapVisible && routes.owner == null && mapKnown,
-            routes.owner != null, routes.owner == CARPLAY)
+    private fun syncAudio(snap: NavigationStateSnapshot) {
+        val knownNotActive = snap.amapState == AmapRouteState.IDLE || snap.amapState == AmapRouteState.ENDED
+        CamryRecovery.port?.audioState(
+            mapVisible && snap.owner == null && knownNotActive,
+            snap.owner != null,
+            snap.owner == CARPLAY,
+        )
     }
 
     fun resume(activity: Activity) {
         mapVisible = false
-        syncAudio()
+        val snap = snapshot()
+        syncAudio(snap)
         foreground = WeakReference(activity)
         present()
-        if (routes.owner == null) CamryRecovery.check(activity)
+        if (snap.owner == null) CamryRecovery.check(activity)
     }
 
     fun pause(activity: Activity) {
         if (foreground.get() !== activity) return
         CamryRecovery.pause(activity)
         foreground.clear()
-        dialog?.cancel()
+        // Dismiss the window temporarily without cancelling the pending RouteChoice or resetting its deadline.
+        val currentDialog = dialog
+        dialog = null
+        shown = null
+        currentDialog?.setOnCancelListener(null)
+        currentDialog?.dismiss()
+    }
+
+    private fun expirePendingChoice() {
+        val request = pendingChoice ?: routes.choice ?: return
+        pendingChoice = null
+        pendingChoiceDeadlineMs = 0L
+        val currentDialog = dialog
+        dialog = null
+        shown = null
+        currentDialog?.setOnCancelListener(null)
+        currentDialog?.dismiss()
+        answer(request, false)
     }
 
     private fun present() {
         val request = routes.choice
-        if (shown == request) return
-        dialog?.dismiss()
+        if (request == null) {
+            pendingChoice = null
+            pendingChoiceDeadlineMs = 0L
+            main.removeCallbacks(choiceTimeout)
+            val currentDialog = dialog
+            dialog = null
+            shown = null
+            currentDialog?.setOnCancelListener(null)
+            currentDialog?.dismiss()
+            return
+        }
+        val now = clock()
+        if (pendingChoice != request) {
+            pendingChoice = request
+            pendingChoiceDeadlineMs = now + CHOICE_TIMEOUT_MS
+            index = if (request.suggested == CARPLAY) 0 else 1
+        }
+        val remainingMs = pendingChoiceDeadlineMs - now
+        if (remainingMs <= 0L) {
+            expirePendingChoice()
+            return
+        }
+        if (shown == request && dialog?.isShowing == true) return
         val activity = foreground.get() ?: return
-        if (request == null || activity.isFinishing || activity.isDestroyed) return
-        index = if (request.suggested == CARPLAY) 0 else 1
+        if (activity.isFinishing || activity.isDestroyed) return
+
+        val oldDialog = dialog
+        dialog = null
+        shown = null
+        oldDialog?.setOnCancelListener(null)
+        oldDialog?.dismiss()
+
+        val title = activity.localized(R.string.camry_nav_choice_title, "选择导航指引")
+        val items = arrayOf(
+            activity.localized(R.string.camry_nav_source_carplay, "CarPlay"),
+            activity.localized(R.string.camry_nav_source_amap, "车机高德"),
+        )
         val prompt = AlertDialog.Builder(activity)
-            .setTitle("选择导航指引")
-            .setSingleChoiceItems(arrayOf("CarPlay", "车机高德"), index) { _, which -> index = which }
+            .setTitle(title)
+            .setSingleChoiceItems(items, index) { _, which -> index = which }
             .setPositiveButton(android.R.string.ok) { _, _ -> answer(request, true) }
             .setNegativeButton(android.R.string.cancel) { _, _ -> answer(request, false) }
             .setOnCancelListener { answer(request, false) }
@@ -145,7 +287,6 @@ internal object CamryNavigationRuntime {
             .create()
         prompt.setOnDismissListener {
             if (dialog === prompt) {
-                main.removeCallbacks(timeout)
                 dialog = null
                 shown = null
             }
@@ -153,11 +294,16 @@ internal object CamryNavigationRuntime {
         dialog = prompt
         shown = request
         prompt.show()
-        main.removeCallbacks(timeout)
-        main.postDelayed(timeout, 15_000)
+        main.removeCallbacks(choiceTimeout)
+        main.postDelayed(choiceTimeout, remainingMs)
     }
 
     private fun answer(request: RouteChoice, confirm: Boolean) {
+        if (pendingChoice == request) {
+            pendingChoice = null
+            pendingChoiceDeadlineMs = 0L
+            main.removeCallbacks(choiceTimeout)
+        }
         routes.answer(request, if (!confirm) null else if (index == 0) CARPLAY else AMAP)
         changed()
     }
@@ -169,11 +315,20 @@ internal object CamryNavigationRuntime {
         if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) main.post {
             if (dialog !== prompt || shown != request) return@post
             when (action) {
-                0 -> { index = 1 - index; prompt.listView.setItemChecked(index, true) }
-                1 -> { answer(request, true); prompt.dismiss() }
-                else -> prompt.cancel()
+                ChoiceKeyAction.MOVE -> {
+                    index = 1 - index
+                    prompt.listView.setItemChecked(index, true)
+                }
+                ChoiceKeyAction.CONFIRM -> {
+                    answer(request, true)
+                    prompt.dismiss()
+                }
+                ChoiceKeyAction.CANCEL -> prompt.cancel()
             }
         }
         return true
     }
+
+    private fun Activity.localized(resId: Int, fallback: String): String =
+        runCatching { getString(resId) }.getOrDefault(fallback)
 }

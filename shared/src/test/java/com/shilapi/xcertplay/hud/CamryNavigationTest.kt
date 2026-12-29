@@ -58,4 +58,33 @@ class CamryNavigationTest {
         assertEquals(ResumeAction.ASK, t.decide(100,false,false,true,true))
         assertEquals(ResumeAction.CRUISE, t.copy(trusted=false).decide(100,false,false,true,true))
     }
+
+    @Test fun amapMonitorHandlesColdStartUnknownAndStaleExpiry() {
+        val monitor = AmapRouteMonitor(activeTimeoutMs = 30_000L, staleConfirmMs = 3_000L, unknownGraceMs = 2_000L)
+        assertEquals(AmapRouteState.UNKNOWN, monitor.state)
+        assertFalse(monitor.allowsDirectForCarPlay())
+
+        // Cold-start CarPlay navigation probes Amap first and holds direct write during grace window.
+        assertEquals(AmapMonitorEffect.PROBE_AMAP, monitor.onPhoneNavigationStarted(1_000L))
+        assertEquals(AmapMonitorEffect.NONE, monitor.evaluate(2_999L))
+        assertFalse(monitor.allowsDirectForCarPlay())
+
+        // No Amap reply after grace window -> IDLE, direct HUD write allowed.
+        assertEquals(AmapMonitorEffect.STATE_CHANGED, monitor.evaluate(3_000L))
+        assertEquals(AmapRouteState.IDLE, monitor.state)
+        assertTrue(monitor.allowsDirectForCarPlay())
+
+        // Amap active broadcast -> ACTIVE blocks direct write, then expires via STALE -> IDLE if Amap dies.
+        monitor.onAmapActive(10_000L)
+        assertEquals(AmapRouteState.ACTIVE, monitor.state)
+        assertFalse(monitor.allowsDirectForCarPlay())
+        assertEquals(AmapMonitorEffect.NONE, monitor.evaluate(39_999L))
+        assertEquals(AmapMonitorEffect.PROBE_AMAP, monitor.evaluate(40_000L))
+        assertEquals(AmapRouteState.STALE, monitor.state)
+        assertFalse(monitor.allowsDirectForCarPlay())
+        assertEquals(AmapMonitorEffect.NONE, monitor.evaluate(42_999L))
+        assertEquals(AmapMonitorEffect.AMAP_EXPIRED, monitor.evaluate(43_000L))
+        assertEquals(AmapRouteState.IDLE, monitor.state)
+        assertTrue(monitor.allowsDirectForCarPlay())
+    }
 }

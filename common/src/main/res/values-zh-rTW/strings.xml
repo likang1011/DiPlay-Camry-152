@@ -1032,4 +1032,11 @@
     <string name="diagnostics_audio_mode_car">車機標準出聲</string>
     <string name="diagnostics_audio_stack_enabled">已啟用</string>
     <string name="diagnostics_audio_stack_skipped">已跳過(零開銷)</string>
+    <string name="camry_nav_choice_title">選擇導航指引</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">車機高德</string>
+    <string name="camry_recovery_parked_minutes">停車 %1$d 分鐘</string>
+    <string name="camry_recovery_parked_unknown">停車時間未知</string>
+    <string name="camry_recovery_continue">繼續導航</string>
+    <string name="camry_recovery_cruise_only">僅巡航</string>
 </resources>

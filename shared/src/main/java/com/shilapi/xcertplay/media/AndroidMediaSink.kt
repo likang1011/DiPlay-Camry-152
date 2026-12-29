@@ -3011,6 +3011,7 @@ private class AudioRenderer(
 
     private fun reportNavigationPlayback(track: AudioTrack) {
         if (!running) return
+        if (mappedChannel == AudioChannel.NAVIGATION && com.shilapi.xcertplay.hud.CamryGuidance.suppressPhone) return
         val priorityVoice = mappedChannel == AudioChannel.PHONE || mappedChannel == AudioChannel.ASSISTANT
         if (mappedChannel != AudioChannel.NAVIGATION && !priorityVoice) return
         // The optional key-routing hint must never interrupt audio on unusual vendor ROMs.

@@ -29,6 +29,15 @@ class DiPlaySessionService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val deadline = SessionPowerDeadline()
     private val timeout = Runnable { disconnect() }
+    private val usbGraceTimeout = Runnable {
+        val controller = CarPlayBackgroundSession.snapshot()?.controller
+        val now = SystemClock.elapsedRealtime()
+        if (controller != null && controller.ownsAnyWiredDevice()) {
+            deadline.dataPathOpened()
+        } else if (deadline.isRoleSwitchExpired(now)) {
+            disconnect()
+        }
+    }
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -39,8 +48,15 @@ class DiPlaySessionService : Service() {
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     val device = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_DEVICE, UsbDevice::class.java) ?: return
+                    val controller = CarPlayBackgroundSession.snapshot()?.controller
                     // The initial USB role switch also generates DETACHED, before data paths open.
-                    if (CarPlayBackgroundSession.snapshot()?.controller?.ownsWiredDevice(device.deviceName) == true) disconnect()
+                    if (controller?.ownsWiredDevice(device.deviceName) == true) {
+                        disconnect()
+                    } else if (controller == null || !controller.ownsAnyWiredDevice()) {
+                        deadline.usbDetachedBeforeDataPath(SystemClock.elapsedRealtime())?.let {
+                            handler.postDelayed(usbGraceTimeout, it)
+                        }
+                    }
                 }
             }
         }
@@ -62,12 +78,15 @@ class DiPlaySessionService : Service() {
 
     private fun disconnect() {
         handler.removeCallbacks(timeout)
+        handler.removeCallbacks(usbGraceTimeout)
+        deadline.dataPathOpened()
         CarPlayBackgroundSession.stop()
         stopSelf()
     }
 
     override fun onDestroy() {
         handler.removeCallbacks(timeout)
+        handler.removeCallbacks(usbGraceTimeout)
         unregisterReceiver(powerReceiver)
         super.onDestroy()
     }

@@ -1075,4 +1075,11 @@
     <string name="diagnostics_audio_mode_car">Car speakers</string>
     <string name="diagnostics_audio_stack_enabled">Enabled</string>
     <string name="diagnostics_audio_stack_skipped">Skipped (zero overhead)</string>
+    <string name="camry_nav_choice_title">Choose navigation guidance</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">Head-unit Amap</string>
+    <string name="camry_recovery_parked_minutes">Parked %1$d min</string>
+    <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
+    <string name="camry_recovery_continue">Continue navigation</string>
+    <string name="camry_recovery_cruise_only">Cruise only</string>
 </resources>

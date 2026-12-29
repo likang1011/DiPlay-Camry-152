@@ -81,4 +81,87 @@ class CamryNavigationRuntimeTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test fun coldStartUnknownReleasesDirectWriteAndActiveAmapExpires() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val runtime = CamryNavigationRuntime
+        var now = 1_000L
+        runtime.configureMonitorForTest(
+            com.shilapi.xcertplay.hud.AmapRouteMonitor(
+                activeTimeoutMs = 30_000L,
+                staleConfirmMs = 3_000L,
+                unknownGraceMs = 2_000L,
+            ),
+            customClock = { now },
+        )
+        try {
+            runtime.attach(activity)
+            runtime.resume(activity)
+            runtime.phoneRoute(true)
+            assertFalse(runtime.directAllowed())
+            now = 3_000L
+            runtime.evaluateMonitor()
+            assertTrue(runtime.directAllowed())
+            assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.IDLE, runtime.snapshot().amapState)
+
+            // Amap becomes active and wins ownership, then stops broadcasting -> STALE -> IDLE.
+            runtime.mapRoute(true)
+            idle()
+            val ok = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+            assertTrue(runtime.key(ok))
+            idle()
+            assertTrue(runtime.yieldsToMap())
+            assertTrue(CamryGuidance.suppressPhone)
+
+            now = 33_000L
+            runtime.evaluateMonitor()
+            assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.STALE, runtime.snapshot().amapState)
+            assertFalse(runtime.directAllowed())
+
+            now = 36_000L
+            runtime.evaluateMonitor()
+            assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.IDLE, runtime.snapshot().amapState)
+            assertFalse(runtime.yieldsToMap())
+            assertFalse(CamryGuidance.suppressPhone)
+            assertTrue(runtime.directAllowed())
+        } finally {
+            runtime.pause(activity)
+            runtime.detach()
+            runtime.configureMonitorForTest()
+            idle()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun pauseDoesNotCancelPendingRouteChoiceAndResumeRestoresIt() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val runtime = CamryNavigationRuntime
+        var now = 1_000L
+        runtime.configureMonitorForTest(customClock = { now })
+        try {
+            runtime.attach(activity)
+            runtime.resume(activity)
+            runtime.phoneRoute(true)
+            runtime.mapRoute(true)
+            idle()
+            // Transient pause (e.g. reverse camera) must NOT forfeit the pending choice.
+            runtime.pause(activity)
+            idle()
+            now = 5_000L
+            runtime.resume(activity)
+            idle()
+            val ok = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+            assertTrue(runtime.key(ok))
+            idle()
+            assertTrue(runtime.yieldsToMap())
+        } finally {
+            runtime.pause(activity)
+            runtime.detach()
+            runtime.configureMonitorForTest()
+            idle()
+            controller.pause().stop().destroy()
+        }
+    }
 }

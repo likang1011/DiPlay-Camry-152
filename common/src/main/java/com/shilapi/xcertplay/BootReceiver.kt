@@ -19,6 +19,7 @@ class BootReceiver : BroadcastReceiver() {
             com.shilapi.xcertplay.pioneer.PioneerWiredBackend.usesVehicleAdaptation(context)) {
             try {
                 context.startService(Intent(context, CamryBootService::class.java))
+                StartupDiagnosticSnapshot.launchResult(context)
             } catch (error: RuntimeException) {
                 StartupDiagnosticSnapshot.launchResult(context, error)
             }

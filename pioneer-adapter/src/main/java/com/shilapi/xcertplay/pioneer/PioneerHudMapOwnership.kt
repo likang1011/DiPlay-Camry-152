@@ -56,7 +56,8 @@ class PioneerHudMapOwnership(context: Context) {
         // Observability must not issue extra vehicle Binder calls on every route frame.
         val selected = selectedSource
         val filterState = filter.snapshot()
-        return JSONObject().put("held", held && filterState.optBoolean("ready")).put("state", state)
+        val effectiveHeld = held && (filterState.optBoolean("ready") || state == "fallback_direct")
+        return JSONObject().put("held", effectiveHeld).put("state", state)
             .put("error", error ?: JSONObject.NULL).put("exceptionChain", exceptionChain ?: JSONObject.NULL).put("mapType", selected)
             .put("meterType", if (selected == 0) 2 else 1).put("pausedPackage", JSONObject.NULL)
             .put("filter", filterState)

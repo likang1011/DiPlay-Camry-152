@@ -82,6 +82,105 @@ data class InterruptedTrip(
     }
 }
 
+/** Explicit Amap guidance state so unknown/stale evidence never silently hijacks or deadlocks HUD. */
+enum class AmapRouteState { UNKNOWN, IDLE, ACTIVE, ENDED, STALE }
+
+/** Single atomic read of Camry navigation arbitration state across main and HUD worker threads. */
+data class NavigationStateSnapshot(
+    val amapState: AmapRouteState,
+    val owner: NavigationSource?,
+    val amapActive: Boolean,
+    val phoneActive: Boolean,
+    val directAllowed: Boolean,
+    val suppressPhone: Boolean,
+)
+
+enum class AmapMonitorEffect { NONE, PROBE_AMAP, AMAP_EXPIRED, STATE_CHANGED }
+
+/**
+ * Tracks Amap broadcast freshness and cold-start confirmation window.
+ * Unknown/stale states never allow immediate direct HUD writes; cold-start UNKNOWN exits to IDLE
+ * after a bounded probe window with no active Amap reply so no-root CarPlay-only trips stay usable.
+ */
+class AmapRouteMonitor(
+    private val activeTimeoutMs: Long = DEFAULT_ACTIVE_TIMEOUT_MS,
+    private val staleConfirmMs: Long = DEFAULT_STALE_CONFIRM_MS,
+    private val unknownGraceMs: Long = DEFAULT_UNKNOWN_GRACE_MS,
+) {
+    var state: AmapRouteState = AmapRouteState.UNKNOWN
+        private set
+    private var lastActiveEvidenceMs: Long = 0L
+    private var staleSinceMs: Long = 0L
+    private var unknownProbeStartedMs: Long? = null
+
+    fun reset() {
+        state = AmapRouteState.UNKNOWN
+        lastActiveEvidenceMs = 0L
+        staleSinceMs = 0L
+        unknownProbeStartedMs = null
+    }
+
+    fun onAmapActive(nowMs: Long) {
+        state = AmapRouteState.ACTIVE
+        lastActiveEvidenceMs = nowMs
+        staleSinceMs = 0L
+        unknownProbeStartedMs = null
+    }
+
+    fun onAmapIdleOrEnded(ended: Boolean) {
+        state = if (ended) AmapRouteState.ENDED else AmapRouteState.IDLE
+        staleSinceMs = 0L
+        unknownProbeStartedMs = null
+    }
+
+    fun onPhoneNavigationStarted(nowMs: Long): AmapMonitorEffect {
+        if (state != AmapRouteState.UNKNOWN || unknownProbeStartedMs != null) return AmapMonitorEffect.NONE
+        unknownProbeStartedMs = nowMs
+        return AmapMonitorEffect.PROBE_AMAP
+    }
+
+    fun evaluate(nowMs: Long): AmapMonitorEffect = when (state) {
+        AmapRouteState.ACTIVE -> {
+            if (nowMs - lastActiveEvidenceMs >= activeTimeoutMs) {
+                state = AmapRouteState.STALE
+                staleSinceMs = nowMs
+                AmapMonitorEffect.PROBE_AMAP
+            } else AmapMonitorEffect.NONE
+        }
+        AmapRouteState.STALE -> {
+            if (nowMs - staleSinceMs >= staleConfirmMs) {
+                state = AmapRouteState.IDLE
+                staleSinceMs = 0L
+                AmapMonitorEffect.AMAP_EXPIRED
+            } else AmapMonitorEffect.NONE
+        }
+        AmapRouteState.UNKNOWN -> {
+            val probeStart = unknownProbeStartedMs
+            if (probeStart != null && nowMs - probeStart >= unknownGraceMs) {
+                state = AmapRouteState.IDLE
+                unknownProbeStartedMs = null
+                AmapMonitorEffect.STATE_CHANGED
+            } else AmapMonitorEffect.NONE
+        }
+        AmapRouteState.IDLE, AmapRouteState.ENDED -> AmapMonitorEffect.NONE
+    }
+
+    fun nextCheckDelayMs(nowMs: Long): Long? = when (state) {
+        AmapRouteState.ACTIVE -> (activeTimeoutMs - (nowMs - lastActiveEvidenceMs)).coerceAtLeast(1L)
+        AmapRouteState.STALE -> (staleConfirmMs - (nowMs - staleSinceMs)).coerceAtLeast(1L)
+        AmapRouteState.UNKNOWN -> unknownProbeStartedMs?.let { (unknownGraceMs - (nowMs - it)).coerceAtLeast(1L) }
+        AmapRouteState.IDLE, AmapRouteState.ENDED -> null
+    }
+
+    fun allowsDirectForCarPlay(): Boolean = state == AmapRouteState.IDLE || state == AmapRouteState.ENDED
+
+    companion object {
+        const val DEFAULT_ACTIVE_TIMEOUT_MS = 30_000L
+        const val DEFAULT_STALE_CONFIRM_MS = 3_000L
+        const val DEFAULT_UNKNOWN_GRACE_MS = 2_000L
+    }
+}
+
 /** Only the phone's mapped guidance stream is affected, never music, calls or Siri. */
 object CamryGuidance {
     @Volatile var suppressPhone = false

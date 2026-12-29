@@ -237,6 +237,7 @@ class CarPlayController(
     private var reenumerationAttempts = 0
     @Volatile private var wiredDeviceName: String? = null
     fun ownsWiredDevice(name: String): Boolean = wiredDeviceName == name
+    fun ownsAnyWiredDevice(): Boolean = wiredDeviceName != null
     private val usbAdbGrantAttempts = mutableSetOf<String>()
     private val pendingUsbAdbGrants = mutableSetOf<String>()
     private var lastReportedStatus: CarPlayStatus? = null

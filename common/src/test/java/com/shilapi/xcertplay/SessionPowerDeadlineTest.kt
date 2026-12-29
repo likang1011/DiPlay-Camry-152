@@ -23,4 +23,17 @@ class SessionPowerDeadlineTest {
         assertTrue(power.screenOn(60_000))
         assertFalse(power.screenOn(60_001))
     }
+
+    @Test fun usbRoleSwitchGraceIsBoundedAndClearedOnDataOpen() {
+        val power = SessionPowerDeadline()
+        assertEquals(10_000L, power.usbDetachedBeforeDataPath(1_000L))
+        assertNull(power.usbDetachedBeforeDataPath(5_000L))
+        assertFalse(power.isRoleSwitchExpired(10_999L))
+        assertTrue(power.isRoleSwitchExpired(11_000L))
+        assertFalse(power.isRoleSwitchExpired(11_001L))
+
+        assertEquals(10_000L, power.usbDetachedBeforeDataPath(20_000L))
+        power.dataPathOpened()
+        assertFalse(power.isRoleSwitchExpired(35_000L))
+    }
 }

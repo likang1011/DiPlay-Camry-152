@@ -1060,4 +1060,11 @@
     <string name="dsp_anti_silence_hint">Ses DSP Bluetooth’a yönlendiriliyor. Ses yoksa iPhone Bluetooth çıkışını kontrol edin.</string>
     <string name="dsp_fallback_401_button">Araç hoparlörlerine dön</string>
     <string name="dsp_ios_guide_body">1. iOS Kestirmeleri: CarPlay bağlandığında otomasyon oluşturun -&gt; Oynatma Hedefini DSP Bluetooth olarak ayarlayın.\n2. DSP Ayarı: ACC REM uyandırmayı kullanın (yalnızca SIG’den kaçının), kaynak geçiş Hold süresini 1,5–2,0 sn yapın ve fabrika uyarıları için Mix modunu açın.</string>
+    <string name="camry_nav_choice_title">Choose navigation guidance</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">Head-unit Amap</string>
+    <string name="camry_recovery_parked_minutes">Parked %1$d min</string>
+    <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
+    <string name="camry_recovery_continue">Continue navigation</string>
+    <string name="camry_recovery_cruise_only">Cruise only</string>
 </resources>

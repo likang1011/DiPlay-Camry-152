@@ -1062,4 +1062,11 @@
     <string name="dsp_anti_silence_hint">Audio indirizzato al Bluetooth DSP. Se non si sente, controlla l’uscita Bluetooth dell’iPhone.</string>
     <string name="dsp_fallback_401_button">Torna agli altoparlanti dell’auto</string>
     <string name="dsp_ios_guide_body">1. Comandi Rapidi iOS: Crea un’automazione alla connessione di CarPlay -&gt; Imposta destinazione di riproduzione sul tuo Bluetooth DSP.\n2. Taratura DSP: Usa attivazione ACC REM (evita solo SIG), imposta l’attesa cambio sorgente a 1,5-2,0 s e attiva la modalità Mix per gli avvisi dell’auto.</string>
+    <string name="camry_nav_choice_title">Choose navigation guidance</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">Head-unit Amap</string>
+    <string name="camry_recovery_parked_minutes">Parked %1$d min</string>
+    <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
+    <string name="camry_recovery_continue">Continue navigation</string>
+    <string name="camry_recovery_cruise_only">Cruise only</string>
 </resources>

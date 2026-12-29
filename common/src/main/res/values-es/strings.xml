@@ -972,4 +972,11 @@
     <string name="dsp_anti_silence_hint">El audio pasa por Bluetooth DSP. Si no hay sonido, comprueba la salida Bluetooth del iPhone.</string>
     <string name="dsp_fallback_401_button">Volver a los altavoces del coche</string>
     <string name="dsp_ios_guide_body">1. Atajos de iOS: Crea una automatización al conectar CarPlay -&gt; Definir destino de reproducción en tu Bluetooth DSP.\n2. Ajuste DSP: Usa encendido ACC REM (evita solo SIG), fija el retardo de cambio de fuente en 1,5-2,0 s y activa el modo Mix para avisos del coche.</string>
+    <string name="camry_nav_choice_title">Choose navigation guidance</string>
+    <string name="camry_nav_source_carplay">CarPlay</string>
+    <string name="camry_nav_source_amap">Head-unit Amap</string>
+    <string name="camry_recovery_parked_minutes">Parked %1$d min</string>
+    <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
+    <string name="camry_recovery_continue">Continue navigation</string>
+    <string name="camry_recovery_cruise_only">Cruise only</string>
 </resources>

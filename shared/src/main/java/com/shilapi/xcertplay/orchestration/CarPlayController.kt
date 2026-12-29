@@ -192,7 +192,8 @@ class CarPlayController(
     private enum class Phase { IDLE, MFI, WIRELESS, IPHONE, REENUMERATION, DATAPATHS, CONTROL }
 
     private val appContext = context.applicationContext
-    private val diagnosticAttempt = diagnosticAttempts.incrementAndGet()
+    val isWiredTransport: Boolean get() = config.transport == CarPlayTransport.WIRED
+    val diagnosticAttempt = diagnosticAttempts.incrementAndGet()
     private val diagnosticRun = AtomicInteger()
     private val usbManager: UsbManager? = context.getSystemService(UsbManager::class.java)
     private fun currentBluetoothAdapter(): BluetoothAdapter? =
@@ -297,6 +298,8 @@ class CarPlayController(
     @Volatile private var firstTcpWatchdog: FirstTcpWatchdog? = null
     @Volatile private var wiredStartWatchdog: WiredStartWatchdog? = null
     @Volatile private var wiredSessionActive = false
+    @Volatile private var wiredTcpAccepted = false
+    @Volatile private var wiredStartSessionState: WiredStartSessionState? = null
     @Volatile private var wiredStartSentAtNanos: Long? = null
     @Volatile private var wirelessPublishedAddress: InetAddress? = null
     @Volatile private var wirelessAlternateAddress: InetAddress? = null
@@ -363,6 +366,10 @@ class CarPlayController(
             if (!closed && !session.isClosed && activeSession === session) {
                 uiListener?.onVideoFrameRendered(session)
             }
+        }
+
+        override fun onTcpAccepted(event: AirPlayTcpAccepted) {
+            wiredTcpAccepted = true
         }
 
         override fun onCornerMask(session: AirPlaySession, png: ByteArray, displayWidth: Int) {
@@ -736,29 +743,31 @@ class CarPlayController(
             wirelessGeneration.incrementAndGet()
             dashboardMapOutputVisible = false
         }
-        firstTcpWatchdog?.terminate()
-        wiredStartWatchdog?.terminate()
-        BydBluetoothSuspend.resume(appContext, this) { debugLog(it) }
-        startupTimer.shutdownNow()
-        (hotspot as? ManualHotspotManager)?.close()
+        closeSetupStep("first TCP watchdog") { firstTcpWatchdog?.terminate() }
+        closeSetupStep("wired start watchdog") { wiredStartWatchdog?.terminate() }
+        closeSetupStep("Bluetooth resume") { BydBluetoothSuspend.resume(appContext, this) { debugLog(it) } }
+        closeSetupStep("startup timer") { startupTimer.shutdownNow() }
+        closeSetupStep("manual hotspot") { (hotspot as? ManualHotspotManager)?.close() }
         val teardownStarted = System.nanoTime()
         connectionDiagnostic("teardown begin transport=${config.transport}")
-        videoGate?.close()
-        synchronized(navigationLock) {
-            if (navigationOwner === navigationToken) {
-                navigationOwner = null
-                BydNavigationOutputs.endNow()
+        closeSetupStep("video gate") { videoGate?.close() }
+        closeSetupStep("Camry navigation") {
+            synchronized(navigationLock) {
+                if (navigationOwner === navigationToken) {
+                    navigationOwner = null
+                    BydNavigationOutputs.endNow()
+                }
             }
         }
-        com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(false)
-        BydNavigationOutputs.clearClusterStreamControl(::applyClusterUi)
-        closeReceivers()
+        closeSetupStep("CarPlay glance") { com.shilapi.xcertplay.glance.CarPlayGlance.setConnected(false) }
+        closeSetupStep("cluster stream") { BydNavigationOutputs.clearClusterStreamControl(::applyClusterUi) }
+        closeSetupStep("USB receivers") { closeReceivers() }
         availabilityPollGeneration.incrementAndGet()
         permissionPollGeneration += 1
-        touchExecutor.shutdownNow()
-        tunnelExecutor.shutdownNow()
+        closeSetupStep("touch executor") { touchExecutor.shutdownNow() }
+        closeSetupStep("tunnel executor") { tunnelExecutor.shutdownNow() }
         val service = vpnService
-        unbindVpn()
+        closeSetupStep("VPN binding") { unbindVpn() }
         Thread(
             {
                 try {
@@ -881,10 +890,20 @@ class CarPlayController(
     fun awaitClosed(timeoutMillis: Long): Boolean {
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
         return try {
-            teardownComplete.await(timeoutMillis, TimeUnit.MILLISECONDS)
+            teardownComplete.await(timeoutMillis, TimeUnit.MILLISECONDS) &&
+                (!isWiredTransport || executor.isTerminated)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
+        }
+    }
+
+    private fun closeSetupStep(name: String, close: () -> Unit) {
+        try {
+            close()
+        } catch (error: Throwable) {
+            connectionDiagnostic("teardown step=$name failed=${error.javaClass.simpleName}: ${error.message}")
+            if (error is Error) throw error
         }
     }
 
@@ -2156,13 +2175,14 @@ class CarPlayController(
     private fun beginReenumeration(device: UsbDevice, fallbackAfterRejection: Boolean = false) {
         phase = Phase.REENUMERATION
         reenumerationAttempts += 1
+        val snapshot = captureReenumerationSnapshot(device)
         connectionDiagnostic("USB transition requested count=$reenumerationAttempts")
         onStatus(CarPlayStatus.SelectingConfiguration)
         iphoneHost.requestCarPlayReenumerationAsync(device, executor) { transition ->
             when (transition) {
                 IphoneUsbHost.TransitionResult.ReenumerationRequested -> {
                     onStatus(CarPlayStatus.WaitingForReenumeration)
-                    mainHandler.post { watchReenumeration(device) }
+                    mainHandler.post { watchReenumeration(snapshot) }
                 }
                 is IphoneUsbHost.TransitionResult.Failed -> if (fallbackAfterRejection) {
                     connectionDiagnostic(
@@ -2179,25 +2199,81 @@ class CarPlayController(
         }
     }
 
+    private fun captureReenumerationSnapshot(device: UsbDevice): ReenumerationTargetSnapshot {
+        val serial = runCatching { device.serialNumber?.takeIf { it.isNotBlank() } }.getOrNull()
+        val others = iphoneHost.discover().map { it.deviceName }.filter { it != device.deviceName }.toSet()
+        return ReenumerationTargetSnapshot(
+            targetDeviceName = device.deviceName,
+            targetSerial = serial,
+            otherDeviceNamesBefore = others,
+            startedAtMillis = SystemClock.elapsedRealtime(),
+        )
+    }
+
     /**
-     * Only a USB attach ended the wait for the iPhone to come back in CarPlay mode, and an iPhone that ignores
-     * the request never attaches again: after Save and reconnect an iPhone still in the mode of the ended
-     * session left wired CarPlay waiting for minutes (#335). Without an attach the iPhone is looked at again,
-     * which uses the mode it already offers, as before the request.
+     * Looks for the iPhone after a CarPlay mode transition when a head unit skips or delays
+     * ACTION_USB_DEVICE_ATTACHED. Refuses to guess blindly when pre-existing devices remain or
+     * multiple unknown newcomers appear, and stops polling after [ReenumeratedIphoneSelection.POLL_TIMEOUT_MILLIS].
      */
-    private fun watchReenumeration(device: UsbDevice) {
+    private fun watchReenumeration(snapshot: ReenumerationTargetSnapshot) =
+        lookForReenumeratedIphone(snapshot, REENUMERATION_WAIT_MILLIS)
+
+    private fun lookForReenumeratedIphone(snapshot: ReenumerationTargetSnapshot, delayMillis: Long) {
         val attempt = reenumerationAttempts
         val generation = availabilityPollGeneration.get()
         mainHandler.postDelayed({
             if (closed || phase != Phase.REENUMERATION || attempt != reenumerationAttempts ||
                 generation != availabilityPollGeneration.get()) return@postDelayed
-            // An iPhone that left the bus is still re-enumerating: its attach ends the wait.
-            val listed = iphoneHost.discover().firstOrNull { it.deviceName == device.deviceName } ?: return@postDelayed
-            connectionDiagnostic(
-                "USB transition unanswered after ${REENUMERATION_WAIT_MILLIS}ms count=$attempt; checking the iPhone again",
-            )
-            requestIphonePermission(listed)
-        }, REENUMERATION_WAIT_MILLIS)
+            val iphones = iphoneHost.discover()
+            val candidates = iphones.map { dev ->
+                ReenumerationCandidate(
+                    deviceName = dev.deviceName,
+                    serial = runCatching { dev.serialNumber?.takeIf { it.isNotBlank() } }.getOrNull(),
+                )
+            }
+            val elapsed = (SystemClock.elapsedRealtime() - snapshot.startedAtMillis).coerceAtLeast(0L)
+            when (val decision = ReenumeratedIphoneSelection.select(snapshot, candidates, elapsed)) {
+                is ReenumerationDecision.RecheckSameNode -> {
+                    val target = iphones.firstOrNull { it.deviceName == decision.deviceName } ?: return@postDelayed
+                    availabilityPollGeneration.incrementAndGet()
+                    connectionDiagnostic(
+                        "USB transition unanswered after ${elapsed}ms count=$attempt; checking the iPhone again",
+                    )
+                    requestIphonePermission(target)
+                }
+                is ReenumerationDecision.AdoptNewNode -> {
+                    val target = iphones.firstOrNull { it.deviceName == decision.deviceName } ?: return@postDelayed
+                    availabilityPollGeneration.incrementAndGet()
+                    connectionDiagnostic(
+                        "USB transition: target returned as ${target.deviceName} without attach " +
+                            "reason=${decision.reason} count=$attempt",
+                    )
+                    onIphoneAttached(target)
+                }
+                ReenumerationDecision.KeepLooking -> {
+                    if (delayMillis == REENUMERATION_WAIT_MILLIS) {
+                        connectionDiagnostic(
+                            "USB transition: target not yet listed after ${elapsed}ms count=$attempt; " +
+                                "bounded polling up to ${ReenumeratedIphoneSelection.POLL_TIMEOUT_MILLIS}ms",
+                        )
+                    }
+                    lookForReenumeratedIphone(snapshot, DEVICE_AVAILABILITY_POLL_INTERVAL_MILLIS)
+                }
+                is ReenumerationDecision.Ambiguous -> {
+                    connectionDiagnostic(
+                        "USB transition: multiple ambiguous iPhones (${decision.deviceNames.joinToString(",")}); " +
+                            "refusing blind adoption",
+                    )
+                    phase = Phase.IPHONE
+                }
+                ReenumerationDecision.TimedOut -> {
+                    connectionDiagnostic(
+                        "USB transition: target still absent after ${elapsed}ms; returning to passive attach wait",
+                    )
+                    phase = Phase.IPHONE
+                }
+            }
+        }, delayMillis)
     }
 
     private fun onIphoneAttached(device: UsbDevice) {
@@ -2407,16 +2483,20 @@ class CarPlayController(
             )
             onStatus(CarPlayStatus.RunningControl)
             wiredSessionActive = false
+            wiredTcpAccepted = false
+            wiredStartSessionState = null
             wiredStartSentAtNanos = null
-            fun startAgain(): Iap2WiredControlClient.StartAgain {
-                val opened = ncm.linkOpenedAtNanos
+            fun connectionAttemptSeen(state: WiredStartSessionState?): Boolean =
+                state != null && ncm.connectionAttemptSince(endpoint.airPlayPort, state.firstSentAtNanos)
+            fun startAgain(state: WiredStartSessionState): Iap2WiredControlClient.StartAgain {
+                wiredStartSessionState = state
                 return WiredStartAgain.decide(
                     nowNanos = System.nanoTime(),
-                    startSentAtNanos = wiredStartSentAtNanos ?: System.nanoTime(),
-                    linkOpenedAtNanos = opened,
+                    state = state,
+                    linkOpenedAtNanos = ncm.linkOpenedAtNanos,
                     sessionActive = wiredSessionActive,
-                    connectionAttemptSinceLinkOpened =
-                        opened != null && ncm.connectionAttemptSince(endpoint.airPlayPort, opened),
+                    tcpAccepted = wiredTcpAccepted,
+                    connectionAttemptSinceStart = connectionAttemptSeen(state),
                 )
             }
             lateinit var startWatchdog: WiredStartWatchdog
@@ -2440,7 +2520,15 @@ class CarPlayController(
                         fail(IphoneUsbException.TimedOut("The iPhone did not open CarPlay over USB in time"))
                     }
                 },
-                secondRequestCanStillGoOut = { startAgain() != Iap2WiredControlClient.StartAgain.DONE },
+                secondRequestCanStillGoOut = {
+                    val state = wiredStartSessionState
+                    WiredStartAgain.canStillSendOpenLinkRetry(
+                        state = state,
+                        sessionActive = wiredSessionActive,
+                        tcpAccepted = wiredTcpAccepted,
+                        connectionAttemptSinceStart = connectionAttemptSeen(state),
+                    )
+                },
                 onHold = {
                     debugLog(
                         "wired start: no AirPlay session ${WiredStartWatchdog.TIMEOUT_MILLIS / 1000} s " +
@@ -2466,9 +2554,34 @@ class CarPlayController(
                 onIncoming = ::onRouteFrame,
                 onProgress = { message ->
                     if (message == Iap2WiredControlClient.START_SESSION_AGAIN_PROGRESS) {
+                        wiredStartSessionState?.let {
+                            wiredStartSessionState = it.copy(
+                                lastSentAtNanos = System.nanoTime(),
+                                openLinkRetrySent = true,
+                                totalSent = it.totalSent + 1,
+                            )
+                        }
                         startWatchdog.startSessionSentAgain()
+                    } else if (message == Iap2WiredControlClient.START_SESSION_CLOSED_LINK_AGAIN_PROGRESS) {
+                        wiredStartSessionState?.let {
+                            wiredStartSessionState = it.copy(
+                                lastSentAtNanos = System.nanoTime(),
+                                closedLinkRetrySent = true,
+                                totalSent = it.totalSent + 1,
+                            )
+                        }
                     } else if (message.startsWith(START_SESSION_PROGRESS)) {
-                        if (wiredStartSentAtNanos == null) wiredStartSentAtNanos = System.nanoTime()
+                        val now = System.nanoTime()
+                        if (wiredStartSentAtNanos == null) wiredStartSentAtNanos = now
+                        val prev = wiredStartSessionState
+                        wiredStartSessionState = WiredStartSessionState(
+                            firstSentAtNanos = prev?.firstSentAtNanos ?: now,
+                            lastSentAtNanos = now,
+                            availabilityReplies = (prev?.availabilityReplies ?: 0) + 1,
+                            closedLinkRetrySent = prev?.closedLinkRetrySent ?: false,
+                            openLinkRetrySent = prev?.openLinkRetrySent ?: false,
+                            totalSent = (prev?.totalSent ?: 0) + 1,
+                        )
                         wiredDeviceName?.let(WiredSessionMemory::started)
                         startWatchdog.startSessionSent()
                     }

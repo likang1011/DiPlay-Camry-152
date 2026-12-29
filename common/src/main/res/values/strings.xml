@@ -1082,4 +1082,5 @@
     <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
     <string name="camry_recovery_continue">Continue navigation</string>
     <string name="camry_recovery_cruise_only">Cruise only</string>
+    <string name="wired_teardown_pending">USB cleanup is still running. Unplug the iPhone, wait, then tap %1$s.</string>
 </resources>

@@ -1075,4 +1075,5 @@
     <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
     <string name="camry_recovery_continue">Continue navigation</string>
     <string name="camry_recovery_cruise_only">Cruise only</string>
+    <string name="wired_teardown_pending">USB 정리가 아직 진행 중입니다. iPhone을 분리하고 기다린 후 ‘%1$s’ 버튼을 누르세요.</string>
 </resources>

@@ -51,20 +51,26 @@
 - **显隐门控（`shouldShowDspControls`）**：默认保持首页与设置简洁，仅在用户开启「车机蓝牙出声」后解锁显示首页 DSP 切换胶囊、侧边栏快捷切换、iOS 快捷指令指引与音频链路状态。
 - **Siri 按键旁路提示**：DSP 旁路模式下按方向盘语音键会弹出引导横幅（`dsp_voice_key_bypass_hint`），Activity 销毁时自动清理定时回调。
 
-### 3. 本仓库深度优化（B2 / B3：视频预算、双导航仲裁、静默启动与车机保电）
+### 3. 本仓库深度优化（B2 / B3 / B4：视频预算、双导航仲裁、静默启动、保电与稳定性）
 - **视频收流与解码队列边界控制**：
   - 新增 `ScreenInbox` 将读取中、排队及解密中的消息纳入统一内存预算，正常 EOF 保序排空，主动取消立即唤醒等待方，并拦截负数包长。
   - `VideoDecodeQueue` 维持 60 帧 / 8 MiB 上限，上溢时主动请求重同步，防止弱 CPU 车机内存膨胀与延迟累积。
 - **双导航仲裁与高德状态机（`AmapRouteState` / `AmapRouteMonitor`）**：
-  - 在 `CamryNavigation.kt` 与 `CamryNavigationRuntime.kt` 实现显式高德状态机（`UNKNOWN` / `IDLE` / `ACTIVE` / `ENDED` / `STALE`）与原子只读快照 `NavigationStateSnapshot`，消除跨线程非原子复合读。
-  - 高德广播严格过滤巡航包，仅在 `KEY_TYPE=10001` 同时具备有效剩余距离、总距离与真实转向图标时判定为正式导航（`ACTIVE`）。
-  - **冷启动 `UNKNOWN` 退出边界**：无 root/无 Frida 车机冷启动全程未开高德时，CarPlay 开始导航先发 `10019` 查询广播，2 秒内无高德活跃回执则转 `IDLE` 放行降级直写 HUD，避免日常纯 CarPlay 主力场景卡死。
-  - **高德异常退出超时释放**：`ACTIVE` 超过 30 秒无有效 `10001` 广播转 `STALE` 并发广播复核，3 秒仍无活跃回执自动释放高德占位并恢复 CarPlay HUD 与导航播报；401 路径在 `CamryGuidance.suppressPhone` 生效时同步跳过 PCM 写入、`NavigationPlayback.played` 上报且不申请音频焦点。
+  - 在 `CamryNavigation.kt` 与 `CamryNavigationRuntime.kt` 实现显式高德状态机（`UNKNOWN` / `IDLE` / `ACTIVE` / `ENDED` / `STALE`）与原子只读快照 `NavigationStateSnapshot`（含 `hadConfirmedActive`、`lastEvidenceSource`、`lastAutoStatusCode`、`directAllowReason`），消除跨线程非原子复合读。
+  - 高德广播严格过滤巡航包，仅在 `KEY_TYPE=10001` 同时具备有效剩余距离、总距离与真实转向图标，或 `KEY_TYPE=10019` 且 `EXTRA_STATE=8` 时判定为正式导航（`ACTIVE`）；主动探测使用 `AUTONAVI_STANDARD_BROADCAST_RECV` / `KEY_TYPE=10061`（`LastAutoStatusAction`）。
+  - **冷启动 `UNKNOWN` 退出边界**：无 root/无 Frida 车机冷启动全程未开高德时，CarPlay 开始导航先发 `10061` 查询广播，2 秒内无高德活跃回执则转 `IDLE`（`cold_start_unanswered`）放行降级直写 HUD，避免日常纯 CarPlay 主力场景卡死。
+  - **已确认高德防误抢与分级释放**：曾确认正式导航（`hadConfirmedActive = true`）后，超过 30 秒无有效 `10001` 转 `STALE` 并周期复核 `10061`（避免 `LastAutoStatus` 被夜间模式 `38`、后台 `4` 覆盖后 3 秒内误踢高德），仅在收到明确结束/退出/巡航码（`9/39/308/24/2`）或达到长直路安全静默上限（180 秒）时释放；401 路径在 `CamryGuidance.suppressPhone` 生效时同步跳过 PCM 写入、`NavigationPlayback.played` 上报且不申请音频焦点。
+  - **HUD 首帧有界重试与 Filter 就绪唤醒**：`PioneerHudFilter` 在 `ready()` 由 `false → true` 时于锁外回调 `onFeedback`，`PioneerNavigationBridge` 接线覆盖 `acquire() == false` 等待窗口，并对首帧瞬时发送失败增加单调时间截止的有界快速重试（`200 ms × 15 / 3 s`，带 `navStartSessionEpoch` 会话隔离）及 `camryArbitration` 诊断字段。
   - **双选弹窗生命周期修复**：`CamryNavigationRuntime` 与 `CamryRecovery` 在 `Activity.onPause()` 时仅 `dismiss()` 临时隐藏窗口、**保留挂起请求与原 15 秒绝对截止时间**，`onResume()` 按剩余时间恢复（防倒车影像/车机弹窗误取消）；按键动作重构为 `ChoiceKeyAction` 枚举；全部中文弹窗文案迁移至全 11 国 `strings.xml`（`camry_*`）。
 - **轻量静默启动协调与 12V 电瓶熄屏保电**：
-  - `CamryBootService`：仅在 API 25 先锋适配且用户显式开启自启时由 `BootReceiver` 启动；`onCreate()` 与 `evaluate()` 立即检查 `PowerManager.isInteractive == false`（熄屏即退），15s/45s 共用起点、90s 绝对上限，提供 `videoConfigReady()`（避免等渲染首帧与 Activity Surface 死锁）及 `VehicleInterruptPort` 适配缝（未证实实车挡位源前保持未绑定）。
+  - `CamryBootService`：在 API 25 凯美瑞适配环境默认启用轻量限时协调（保留用户显式关闭设置，非凯美瑞设备仍默认关闭）；`onCreate()` 与 `evaluate()` 检查 `PowerManager.isInteractive != true`（熄屏或状态未知即退），通话/中断暂缓，15s/45s 共用起点、90s 绝对上限，打开任意其他用户应用即取消抢屏；调用真实 `UsageStatsManager.queryEvents()` 前先经 `AppOpsManager.checkOpNoThrow(OPSTR_GET_USAGE_STATS)` 校验授权，未授权时回退 `HomeScreenMonitor` 实时事件而不误取消；提供 `videoConfigReady()`（避免等渲染首帧与 Activity Surface 死锁）及 `VehicleInterruptPort` 适配缝（未证实实车挡位源前保持未绑定）。
   - `SessionPowerDeadline` & `DiPlaySessionService`：监听 `ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON` 与 `ACTION_USB_DEVICE_DETACHED`；熄屏 20 秒内亮屏复用会话，超时按 `elapsedRealtime` 补判并硬释放后台资源；USB 拔出区分已开数据通道（立即断开）与建连/角色切换期（10 秒有界宽限，既不误杀 iPhone 正常 USB 角色切换，又防止建连前拔线导致前台服务滞留）。
   - `AirPlayPersistence.saveAutoStartOnBoot()` 先修改 `BootReceiver` 组件状态，失败时绝不写入偏好，保证设置页状态与系统组件强一致；`BootReceiver` 凯美瑞成功路径补齐 `StartupDiagnosticSnapshot.launchResult`。
+- **弱性能车机稳定性增强（B4）**：
+  - **NTP 接收异常退避（`NtpClock`）**：UDP `receive()` 异常时固定 `250 ms` 退避，防止网络闪断下 Cortex-A9 紧循环空转；保留 `InterruptedException` 恢复中断标志并退出线程，确保 `close()` 及时停止。
+  - **Freescale VPU `disreorder=1` 会话级真实回退（`FreescaleNoReorderSessionPolicy`）**：在 `shared` 层按 `VideoDecoder` 会话实例独立维护回退状态（不反向依赖 `:pioneer-adapter`），同时匹配解析后的实际硬件解码器名；`configure()`/`start()` 抛 `IllegalStateException` 时单次无 `disreorder` 重试，运行期排除 Surface 切换/退役误杀，下次新会话恢复尝试。
+  - **仪表歌名单调时钟主动单槽重试（`CeamInstrumentMediaSink`）**：改用 `SystemClock.elapsedRealtime()` 单调时钟（免疫 `0x4E0B` 离线校时回拨），瞬时失败按指数退避（`2s..60s`，单曲最多 6 次）**主动调度重试**（无需等待下一次切歌），切歌立即取消旧任务，仅 `ClassNotFoundException`/`NoSuchMethodException` 永久停止；有线音频默认缓冲保持 `300 ms` 不变。
+  - **Root Helper 启动加速与兼容回退（`PioneerRootSession`）**：`app_process` 默认优先带 `-Xnodex2oat` 避免 APK 更新后卡在长时间编译；仅在 `$token.err` 明确报不支持该选项时执行单次兼容回退，并输出 `skipDex2OatAttempted`、`usedDex2OatFallback`、`lastBootstrapDurationMs` 诊断。
 
 ### 4. 无线蓝牙串口稳定性与离线车机校时
 - **无线蓝牙串口增强（`shared/src/p1Wireless/`）**：多配对手机 `0x80` Apple 串口位清理（`PioneerAppleSerialProfilePolicy`）、HFP/A2DP 稳定窗口等待（`PioneerBluetoothReadiness.awaitStable`）、`index0` 异常占用释放（`PioneerSerialConnection` / `PioneerCallbackRepair`），全程受 `CamryAdaptation` 门禁保护。
@@ -87,7 +93,7 @@
 | 连接方式 | **有线 USB** | 已验证主力路径；无线默认关闭 |
 | 视频渲染 | **SurfaceView 直通** | 默认开启，适配 i.MX6 Freescale VPU H.264 硬解 |
 | 音频路由 | **401 车机媒体槽** | 开箱即用；开启「车机蓝牙出声」后解锁外部 DSP 双模控件 |
-| 开机自启 | **默认关闭** | `BootReceiver` / `PhoneBluetoothReceiver` 默认 `enabled="false"`；用户显式开启后走轻量限时静默协调 |
+| 开机自启 | **凯美瑞默认静默协调（非凯美瑞默认关）** | 仅在 API 25 凯美瑞适配下默认开启轻量限时协调（保留用户显式关闭设置，禁止无条件弹主页）；`PhoneBluetoothReceiver` 仍默认 `enabled="false"` |
 | 调试与探针 | **Release 零开销** | `VideoPipelineTrace.enabled = false`；`DebugBridge` 仅在 `FLAG_DEBUGGABLE` 构建下允许启用 |
 
 ---

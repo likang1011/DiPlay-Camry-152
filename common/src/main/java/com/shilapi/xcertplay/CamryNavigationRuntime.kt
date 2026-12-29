@@ -33,8 +33,10 @@ internal object CamryNavigationRuntime {
     internal const val KEY_TYPE_QUERY_LAST_AUTO_STATUS = 10061
 
     // Verified against AMap 9.1.0.600087 AndroidProtocolExe.sendAutoStatus / AutoStatusDisAction DEX.
+    internal const val AMAP_STATE_APP_EXIT = 2
     internal const val AMAP_STATE_NAVI_START = 8
     internal const val AMAP_STATE_NAVI_STOP = 9
+    internal const val AMAP_STATE_CRUISE_START = 24
     internal const val AMAP_STATE_DAY_MODE = 37
     internal const val AMAP_STATE_NIGHT_MODE = 38
     internal const val AMAP_STATE_ARRIVED_DESTINATION = 39
@@ -114,17 +116,28 @@ internal object CamryNavigationRuntime {
         changed()
     }
 
-    @Synchronized fun mapRoute(active: Boolean) {
+    @Synchronized fun mapRoute(active: Boolean, source: String = if (active) "guide_10001" else "status_stop") {
         if (registered == null) return
         val now = clock()
         val prevState = monitor.state
-        if (active) monitor.onAmapActive(now) else monitor.onAmapIdleOrEnded(ended = true)
+        if (active) monitor.onAmapActive(now, source) else monitor.onAmapIdleOrEnded(ended = true, source = source)
         val alreadyMatches = routes.active(AMAP) == active
         if (!alreadyMatches) {
             if (active) amapRouteToken = routes.start(AMAP) else routes.finish(AMAP, amapRouteToken)
         }
         scheduleMonitorLocked(now)
         if (!alreadyMatches || prevState != monitor.state) changed()
+    }
+
+    @Synchronized fun mapIdleConfirmed(source: String) {
+        if (registered == null) return
+        val now = clock()
+        val prevState = monitor.state
+        monitor.onAmapIdleOrEnded(ended = false, source = source)
+        val wasActive = routes.active(AMAP)
+        if (wasActive) routes.finish(AMAP, amapRouteToken)
+        scheduleMonitorLocked(now)
+        if (wasActive || prevState != monitor.state) changed()
     }
 
     @Synchronized fun phoneRoute(active: Boolean) {
@@ -168,6 +181,10 @@ internal object CamryNavigationRuntime {
             phoneActive = phoneActive,
             directAllowed = directAllowed,
             suppressPhone = suppressPhone,
+            hadConfirmedActive = monitor.hadConfirmedActive,
+            lastEvidenceSource = monitor.lastEvidenceSource,
+            lastAutoStatusCode = monitor.lastAutoStatusCode,
+            directAllowReason = monitor.directAllowReason(),
         )
     }
 
@@ -175,17 +192,21 @@ internal object CamryNavigationRuntime {
     fun directAllowed(): Boolean = snapshot().directAllowed
 
     private fun handleAutoStatus(state: Int) {
+        synchronized(this) { monitor.onAutoStatusObserved(state) }
         when (state) {
-            AMAP_STATE_NAVI_START -> mapRoute(true)
+            AMAP_STATE_NAVI_START -> mapRoute(true, source = "status_8")
             AMAP_STATE_NAVI_STOP,
             AMAP_STATE_ARRIVED_DESTINATION,
             AMAP_STATE_NAVI_GUIDE_EXIT,
-            -> mapRoute(false)
+            -> mapRoute(false, source = "status_$state")
+            AMAP_STATE_CRUISE_START,
+            AMAP_STATE_APP_EXIT,
+            -> mapIdleConfirmed(source = "status_$state")
             // Day/night callbacks must never start, refresh, or terminate navigation arbitration.
             AMAP_STATE_DAY_MODE,
             AMAP_STATE_NIGHT_MODE,
             -> Unit
-            // Lifecycle (3/4/49/50/51/3033), cruise (24/25), simulation (10/11/12), reroute (305-307),
+            // Lifecycle (3/4/49/50/51/3033), cruise stop (25), simulation (10/11/12), reroute (305-307),
             // GPS status, cross-map packets without EXTRA_STATE (-1), or unknown codes must never
             // fabricate a formal route or prematurely terminate an active AMap route.
             else -> Unit

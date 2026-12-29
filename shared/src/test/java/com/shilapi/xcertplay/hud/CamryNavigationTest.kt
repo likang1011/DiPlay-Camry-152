@@ -59,10 +59,16 @@ class CamryNavigationTest {
         assertEquals(ResumeAction.CRUISE, t.copy(trusted=false).decide(100,false,false,true,true))
     }
 
-    @Test fun amapMonitorHandlesColdStartUnknownAndStaleExpiry() {
-        val monitor = AmapRouteMonitor(activeTimeoutMs = 30_000L, staleConfirmMs = 3_000L, unknownGraceMs = 2_000L)
+    @Test fun amapMonitorHandlesColdStartUnknownAndConfirmedActiveSafety() {
+        val monitor = AmapRouteMonitor(
+            activeTimeoutMs = 30_000L,
+            staleConfirmMs = 3_000L,
+            unknownGraceMs = 2_000L,
+            confirmedActiveMaxSilenceMs = 180_000L,
+        )
         assertEquals(AmapRouteState.UNKNOWN, monitor.state)
         assertFalse(monitor.allowsDirectForCarPlay())
+        assertEquals("blocked_unknown", monitor.directAllowReason())
 
         // Cold-start CarPlay navigation probes Amap first and holds direct write during grace window.
         assertEquals(AmapMonitorEffect.PROBE_AMAP, monitor.onPhoneNavigationStarted(1_000L))
@@ -73,18 +79,27 @@ class CamryNavigationTest {
         assertEquals(AmapMonitorEffect.STATE_CHANGED, monitor.evaluate(3_000L))
         assertEquals(AmapRouteState.IDLE, monitor.state)
         assertTrue(monitor.allowsDirectForCarPlay())
+        assertEquals("cold_start_unanswered", monitor.directAllowReason())
 
-        // Amap active broadcast -> ACTIVE blocks direct write, then expires via STALE -> IDLE if Amap dies.
-        monitor.onAmapActive(10_000L)
+        // Confirmed active AMap enters STALE at 30s, does NOT drop at 33s (protects against night mode 38 / bg 4),
+        // re-probes periodically, and only expires after highway-safe max silence ceiling (180s).
+        monitor.onAmapActive(10_000L, source = "status_8")
+        assertTrue(monitor.hadConfirmedActive)
         assertEquals(AmapRouteState.ACTIVE, monitor.state)
         assertFalse(monitor.allowsDirectForCarPlay())
         assertEquals(AmapMonitorEffect.NONE, monitor.evaluate(39_999L))
         assertEquals(AmapMonitorEffect.PROBE_AMAP, monitor.evaluate(40_000L))
         assertEquals(AmapRouteState.STALE, monitor.state)
         assertFalse(monitor.allowsDirectForCarPlay())
-        assertEquals(AmapMonitorEffect.NONE, monitor.evaluate(42_999L))
-        assertEquals(AmapMonitorEffect.AMAP_EXPIRED, monitor.evaluate(43_000L))
+        assertEquals("blocked_amap_stale_confirming", monitor.directAllowReason())
+        assertEquals(AmapMonitorEffect.NONE, monitor.evaluate(43_000L))
+        assertEquals(AmapRouteState.STALE, monitor.state)
+        assertEquals(AmapMonitorEffect.PROBE_AMAP, monitor.evaluate(70_000L))
+        assertEquals(AmapRouteState.STALE, monitor.state)
+        assertEquals(AmapMonitorEffect.AMAP_EXPIRED, monitor.evaluate(190_000L))
         assertEquals(AmapRouteState.IDLE, monitor.state)
+        assertFalse(monitor.hadConfirmedActive)
         assertTrue(monitor.allowsDirectForCarPlay())
+        assertEquals("amap_stale_expired", monitor.directAllowReason())
     }
 }

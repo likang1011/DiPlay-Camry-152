@@ -117,14 +117,31 @@ class CamryNavigationRuntimeTest {
             now = 33_000L
             runtime.evaluateMonitor()
             assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.STALE, runtime.snapshot().amapState)
+            assertTrue(runtime.snapshot().hadConfirmedActive)
             assertFalse(runtime.directAllowed())
 
+            // Night mode (38) or background (4) during STALE must NOT drop confirmed active AMap at +3s.
+            activity.sendBroadcast(
+                Intent(CamryNavigationRuntime.AMAP_SEND_ACTION)
+                    .putExtra("KEY_TYPE", CamryNavigationRuntime.KEY_TYPE_AUTO_STATUS)
+                    .putExtra("EXTRA_STATE", CamryNavigationRuntime.AMAP_STATE_NIGHT_MODE),
+            )
+            idle()
             now = 36_000L
+            runtime.evaluateMonitor()
+            assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.STALE, runtime.snapshot().amapState)
+            assertTrue(runtime.yieldsToMap())
+            assertFalse(runtime.directAllowed())
+            assertEquals(CamryNavigationRuntime.AMAP_STATE_NIGHT_MODE, runtime.snapshot().lastAutoStatusCode)
+
+            // After highway-safe ceiling (180s from last active evidence), AMap expires cleanly.
+            now = 183_000L
             runtime.evaluateMonitor()
             assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.IDLE, runtime.snapshot().amapState)
             assertFalse(runtime.yieldsToMap())
             assertFalse(CamryGuidance.suppressPhone)
             assertTrue(runtime.directAllowed())
+            assertEquals("amap_stale_expired", runtime.snapshot().directAllowReason)
         } finally {
             runtime.pause(activity)
             runtime.detach()
@@ -266,7 +283,7 @@ class CamryNavigationRuntimeTest {
             CamryNavigationRuntime.AMAP_STATE_DAY_MODE,
             CamryNavigationRuntime.AMAP_STATE_NIGHT_MODE,
             3, 4, 49, 50, 51, 3033, // Activity lifecycle
-            24, 25, // Cruise start/stop
+            25, // Cruise stop
             10, 11, 12, // Simulation navigation
             305, 306, 307, // Yaw rerouting
             48, 415, // GPS located/unlocated
@@ -398,7 +415,33 @@ class CamryNavigationRuntimeTest {
                 assertTrue(runtime.directAllowed())
             }
 
-            // Crash/silence expiry followed by a delayed EXTRA_STATE=8 re-enters arbitration without silent hijack.
+            // Verify explicit cruise (24) and app exit (2) release ACTIVE AMap immediately.
+            for (idleCode in listOf(
+                CamryNavigationRuntime.AMAP_STATE_CRUISE_START,
+                CamryNavigationRuntime.AMAP_STATE_APP_EXIT,
+            )) {
+                now += 1_000L
+                activity.sendBroadcast(
+                    Intent(CamryNavigationRuntime.AMAP_SEND_ACTION)
+                        .putExtra("KEY_TYPE", CamryNavigationRuntime.KEY_TYPE_AUTO_STATUS)
+                        .putExtra("EXTRA_STATE", CamryNavigationRuntime.AMAP_STATE_NAVI_START),
+                )
+                idle()
+                assertTrue(runtime.key(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)))
+                idle()
+                assertTrue(runtime.yieldsToMap())
+                activity.sendBroadcast(
+                    Intent(CamryNavigationRuntime.AMAP_SEND_ACTION)
+                        .putExtra("KEY_TYPE", CamryNavigationRuntime.KEY_TYPE_AUTO_STATUS)
+                        .putExtra("EXTRA_STATE", idleCode),
+                )
+                idle()
+                assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.IDLE, runtime.snapshot().amapState)
+                assertFalse(runtime.yieldsToMap())
+                assertTrue(runtime.directAllowed())
+            }
+
+            // Crash/silence expiry after highway-safe ceiling followed by delayed EXTRA_STATE=8 re-enters arbitration.
             now += 1_000L
             runtime.mapRoute(true)
             idle()
@@ -410,6 +453,9 @@ class CamryNavigationRuntimeTest {
             runtime.evaluateMonitor()
             assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.STALE, runtime.snapshot().amapState)
             now += 3_000L
+            runtime.evaluateMonitor()
+            assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.STALE, runtime.snapshot().amapState)
+            now += 147_000L
             runtime.evaluateMonitor()
             assertEquals(com.shilapi.xcertplay.hud.AmapRouteState.IDLE, runtime.snapshot().amapState)
             assertTrue(runtime.directAllowed())

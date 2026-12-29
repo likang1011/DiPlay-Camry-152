@@ -18,11 +18,20 @@ import com.shilapi.xcertplay.hud.PioneerGuidanceUpdates.Guidance
 
 /** All navigation writes are serialized on this output's bounded worker. */
 internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.PioneerHudBridgeDelegate {
+    private const val NAV_START_RETRY_MILLIS = 200L
+    private const val MAX_NAV_START_RETRIES = 15
+    private const val NAV_START_WINDOW_NS = 3_000_000_000L
+
     private val route = BydHudRouteState()
     private val worker = NavigationOutputWorker("diplay-pioneer-navigation", ::clear)
     @Volatile private var applicable = false
     private var initialized = false
     private val ticking = AtomicBoolean()
+    private val navStartRetryScheduled = AtomicBoolean()
+    private val navStartSessionEpoch = AtomicLong()
+    @Volatile private var navStartPending = false
+    private var navStartRetries = 0
+    private var navStartDeadlineNs = 0L
     private val meterRefreshPending = AtomicBoolean()
     private val meterRefreshRequests = AtomicLong()
     @Volatile private var acceptsMeterRefresh = false
@@ -74,7 +83,20 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
         val app = context.applicationContext
         appContext = app
         synchronized(this) {
-            if (mapOwnership == null) mapOwnership = PioneerHudMapOwnership(app)
+            if (mapOwnership == null) {
+                val ownership = PioneerHudMapOwnership(app)
+                ownership.setOnFilterFeedback {
+                    if (!clearPending && candidateAvailable && !ownsOutput && !CamryNavigationRuntime.yieldsToMap()) {
+                        worker.maintenance {
+                            if (!clearPending) {
+                                refresh()
+                                publish()
+                            }
+                        }
+                    }
+                }
+                mapOwnership = ownership
+            }
         }
         synchronized(this) {
             if (settingsListener == null) {
@@ -142,6 +164,8 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
         startTicks()
         CamryNavigationRuntime.attach(context)
         worker.start {
+            navStartSessionEpoch.incrementAndGet()
+            resetNavStartState()
             mapOwnership?.beginSession()
             initialized = true
             PioneerHudCapture.event("session_start")
@@ -270,14 +294,18 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
         }
         // A previous failed clear must finish before a new route can acquire the output.
         if (clearPending) return
+        if (navStartPending && (System.nanoTime() >= navStartDeadlineNs || CamryNavigationRuntime.yieldsToMap())) {
+            resetNavStartState()
+        }
         if (next != null && mapOwnership?.acquire(CamryNavigationRuntime.directAllowed()) != true) {
             relinquishOutput()
             reason = "oem_navigation_ownership_unconfirmed"
             return
         }
-        if (next != last || (next == null && ownsOutput)) {
+        val retryNavStart = navStartPending
+        if (next != last || (next == null && ownsOutput) || (next != null && retryNavStart)) {
             if (next == null) requestClear(reason)
-            else if (updates.shouldSend(last, next, System.nanoTime())) {
+            else if (retryNavStart || updates.shouldSend(last, next, System.nanoTime())) {
                 meterRefreshPending.set(false) // This new frame also satisfies an outstanding refresh.
                 send(next)
             }
@@ -332,6 +360,8 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
 
     private fun clear() {
         outputQueued = false
+        navStartSessionEpoch.incrementAndGet()
+        resetNavStartState()
         route.clear()
         CamryNavigationRuntime.phoneRoute(false)
         policy.reset()
@@ -344,6 +374,8 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
     }
 
     private fun requestClear(cause: String, preservePendingGuidance: Boolean = false) {
+        navStartSessionEpoch.incrementAndGet()
+        resetNavStartState()
         acceptsMeterRefresh = false
         meterRefreshPending.set(false)
         if (!preservePendingGuidance) updates.reset()
@@ -361,6 +393,8 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
     }
 
     private fun relinquishOutput() {
+        navStartSessionEpoch.incrementAndGet()
+        resetNavStartState()
         acceptsMeterRefresh = false
         meterRefreshPending.set(false)
         if (ownsOutput) {
@@ -375,6 +409,8 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
 
     private fun send(guidance: Guidance?) {
         if (CamryNavigationRuntime.yieldsToMap()) {
+            navStartSessionEpoch.incrementAndGet()
+            resetNavStartState()
             clearPending = false
             relinquishOutput()
             return
@@ -440,6 +476,7 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
             last = guidance
             lastError = null
             if (guidance == null) { clearPending = false; retainedInfo = null }
+            else resetNavStartState()
             successes++
             lastOutputEvidence = evidence.put("result", "sdk_accepted").put("finishedAtMs", System.currentTimeMillis()).toString()
             PioneerHudCapture.event("meter_success", attempt)
@@ -453,18 +490,75 @@ internal object PioneerNavigationBridge : com.shilapi.xcertplay.platform.Pioneer
                 .put("exceptionChain", stack.take(4096)).put("exceptionTruncated", stack.length > 4096)
                 .put("finishedAtMs", System.currentTimeMillis()).toString()
             PioneerHudCapture.event("meter_failure", attempt.put("error", message))
+            if (guidance != null && last == null && !CamryNavigationRuntime.yieldsToMap()) {
+                val nowNs = System.nanoTime()
+                if (!navStartPending) {
+                    navStartPending = true
+                    navStartRetries = 0
+                    navStartDeadlineNs = nowNs + NAV_START_WINDOW_NS
+                }
+                scheduleNavStartRetry(navStartSessionEpoch.get())
+            }
         }
+    }
+
+    private fun scheduleNavStartRetry(epoch: Long) {
+        if (navStartRetries >= MAX_NAV_START_RETRIES || System.nanoTime() >= navStartDeadlineNs) {
+            resetNavStartState()
+            return
+        }
+        if (!navStartRetryScheduled.compareAndSet(false, true)) return
+        val executor = tickExecutor
+        if (executor == null) {
+            navStartRetryScheduled.set(false)
+            return
+        }
+        navStartRetries++
+        try {
+            executor.schedule({
+                navStartRetryScheduled.set(false)
+                if (navStartPending && epoch == navStartSessionEpoch.get() && worker.status().second == 0) {
+                    worker.maintenance {
+                        if (navStartPending && epoch == navStartSessionEpoch.get()) {
+                            if (System.nanoTime() >= navStartDeadlineNs || CamryNavigationRuntime.yieldsToMap()) {
+                                resetNavStartState()
+                            } else {
+                                refresh()
+                                publish()
+                            }
+                        }
+                    }
+                }
+            }, NAV_START_RETRY_MILLIS, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            navStartRetryScheduled.set(false)
+        }
+    }
+
+    private fun resetNavStartState() {
+        navStartPending = false
+        navStartRetries = 0
+        navStartDeadlineNs = 0L
     }
 
     private fun publish() {
         val queue = worker.status()
         val displayed = last
+        val navSnap = CamryNavigationRuntime.snapshot()
+        val arbitration = JSONObject()
+            .put("amapState", navSnap.amapState.name)
+            .put("directAllowReason", navSnap.directAllowReason)
+            .put("hadConfirmedActive", navSnap.hadConfirmedActive)
+            .put("lastEvidenceSource", navSnap.lastEvidenceSource)
+            .put("lastAutoStatusCode", navSnap.lastAutoStatusCode ?: JSONObject.NULL)
         PioneerDebugRuntime.navigationHudState = JSONObject().put("applicable", applicable)
             .put("active", displayed != null).put("direction", displayed?.direction.orEmpty())
             .put("distanceMeters", displayed?.distance ?: 0).put("updatedAtMs", System.currentTimeMillis())
             .put("error", lastError ?: JSONObject.NULL).put("reason", reason)
             .put("clearPending", clearPending).put("clearAttempts", clearAttempts)
             .put("clearRetryExhausted", clearPending && clearAttempts >= 5)
+            .put("navStartPending", navStartPending).put("navStartRetries", navStartRetries)
+            .put("camryArbitration", arbitration)
             .put("outputMayRemain", ownsOutput || relinquishedOutput || clearPending)
             .put("outputRelinquished", relinquishedOutput).put("originalMap", mapOwnership?.snapshot() ?: JSONObject.NULL)
             .put("candidateAvailable", candidateAvailable).put("ownerPid", android.os.Process.myPid())

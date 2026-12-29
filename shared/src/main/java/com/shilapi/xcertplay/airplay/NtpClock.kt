@@ -16,7 +16,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * transmit stamps. The resulting offset and round-trip time steer a local monotonic clock onto
  * the phone's media-clock domain, which /feedback reports.
  */
-class NtpClock : Closeable {
+class NtpClock @JvmOverloads constructor(
+    private val receiveErrorBackoffMs: Long = 250L,
+    private val socketFactory: () -> DatagramSocket = { DatagramSocket(null) },
+) : Closeable {
     private val running = AtomicBoolean(false)
     private val socketLock = Any()
     private val clockLock = Any()
@@ -38,7 +41,7 @@ class NtpClock : Closeable {
 
     fun listen(): Int {
         check(!running.getAndSet(true)) { "NtpClock is already running" }
-        val bound = DatagramSocket(null)
+        val bound = socketFactory()
         bound.reuseAddress = true
         bound.bind(InetSocketAddress(InetAddress.getByName("::"), 0))
         synchronized(socketLock) { socket = bound }
@@ -104,7 +107,16 @@ class NtpClock : Closeable {
             try {
                 sock.receive(packet)
             } catch (_: Exception) {
-                if (running.get()) continue else return
+                if (!running.get()) return
+                if (receiveErrorBackoffMs > 0L) {
+                    try {
+                        Thread.sleep(receiveErrorBackoffMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
+                }
+                continue
             }
             val message = packet.data.copyOf(packet.length)
             val address = packet.address

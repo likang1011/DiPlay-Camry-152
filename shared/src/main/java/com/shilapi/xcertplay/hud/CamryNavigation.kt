@@ -93,6 +93,10 @@ data class NavigationStateSnapshot(
     val phoneActive: Boolean,
     val directAllowed: Boolean,
     val suppressPhone: Boolean,
+    val hadConfirmedActive: Boolean = false,
+    val lastEvidenceSource: String = "none",
+    val lastAutoStatusCode: Int? = null,
+    val directAllowReason: String = if (directAllowed) "allowed" else "blocked_unknown",
 )
 
 enum class AmapMonitorEffect { NONE, PROBE_AMAP, AMAP_EXPIRED, STATE_CHANGED }
@@ -101,41 +105,70 @@ enum class AmapMonitorEffect { NONE, PROBE_AMAP, AMAP_EXPIRED, STATE_CHANGED }
  * Tracks Amap broadcast freshness and cold-start confirmation window.
  * Unknown/stale states never allow immediate direct HUD writes; cold-start UNKNOWN exits to IDLE
  * after a bounded probe window with no active Amap reply so no-root CarPlay-only trips stay usable.
+ * Once formal Amap navigation was explicitly confirmed (`hadConfirmedActive`), a 30s silence enters
+ * STALE and re-probes instead of dropping Amap after 3s (because 10061 LastAutoStatus may return
+ * night mode 38 or background 4 during an active highway route).
  */
 class AmapRouteMonitor(
     private val activeTimeoutMs: Long = DEFAULT_ACTIVE_TIMEOUT_MS,
     private val staleConfirmMs: Long = DEFAULT_STALE_CONFIRM_MS,
     private val unknownGraceMs: Long = DEFAULT_UNKNOWN_GRACE_MS,
+    private val confirmedActiveMaxSilenceMs: Long = DEFAULT_CONFIRMED_ACTIVE_MAX_SILENCE_MS,
 ) {
     var state: AmapRouteState = AmapRouteState.UNKNOWN
         private set
+    var hadConfirmedActive: Boolean = false
+        private set
+    var lastEvidenceSource: String = "none"
+        private set
+    var lastAutoStatusCode: Int? = null
+        private set
+
     private var lastActiveEvidenceMs: Long = 0L
     private var staleSinceMs: Long = 0L
+    private var lastProbeMs: Long = 0L
     private var unknownProbeStartedMs: Long? = null
+    private var releasedByReason: String = "none"
 
     fun reset() {
         state = AmapRouteState.UNKNOWN
+        hadConfirmedActive = false
+        lastEvidenceSource = "none"
+        lastAutoStatusCode = null
         lastActiveEvidenceMs = 0L
         staleSinceMs = 0L
+        lastProbeMs = 0L
         unknownProbeStartedMs = null
+        releasedByReason = "none"
     }
 
-    fun onAmapActive(nowMs: Long) {
+    fun onAutoStatusObserved(code: Int) {
+        lastAutoStatusCode = code
+    }
+
+    fun onAmapActive(nowMs: Long, source: String = "guide_10001") {
         state = AmapRouteState.ACTIVE
+        hadConfirmedActive = true
+        lastEvidenceSource = source
         lastActiveEvidenceMs = nowMs
         staleSinceMs = 0L
         unknownProbeStartedMs = null
+        releasedByReason = "none"
     }
 
-    fun onAmapIdleOrEnded(ended: Boolean) {
+    fun onAmapIdleOrEnded(ended: Boolean, source: String = if (ended) "status_stop" else "status_idle") {
         state = if (ended) AmapRouteState.ENDED else AmapRouteState.IDLE
+        hadConfirmedActive = false
+        lastEvidenceSource = source
         staleSinceMs = 0L
         unknownProbeStartedMs = null
+        releasedByReason = if (ended) "amap_ended_confirmed" else "amap_idle_confirmed"
     }
 
     fun onPhoneNavigationStarted(nowMs: Long): AmapMonitorEffect {
         if (state != AmapRouteState.UNKNOWN || unknownProbeStartedMs != null) return AmapMonitorEffect.NONE
         unknownProbeStartedMs = nowMs
+        lastProbeMs = nowMs
         return AmapMonitorEffect.PROBE_AMAP
     }
 
@@ -144,12 +177,27 @@ class AmapRouteMonitor(
             if (nowMs - lastActiveEvidenceMs >= activeTimeoutMs) {
                 state = AmapRouteState.STALE
                 staleSinceMs = nowMs
+                lastProbeMs = nowMs
                 AmapMonitorEffect.PROBE_AMAP
             } else AmapMonitorEffect.NONE
         }
         AmapRouteState.STALE -> {
-            if (nowMs - staleSinceMs >= staleConfirmMs) {
+            if (hadConfirmedActive) {
+                if (nowMs - lastActiveEvidenceMs >= confirmedActiveMaxSilenceMs) {
+                    state = AmapRouteState.IDLE
+                    hadConfirmedActive = false
+                    lastEvidenceSource = "active_highway_timeout"
+                    releasedByReason = "amap_stale_expired"
+                    staleSinceMs = 0L
+                    AmapMonitorEffect.AMAP_EXPIRED
+                } else if (nowMs - lastProbeMs >= activeTimeoutMs) {
+                    lastProbeMs = nowMs
+                    AmapMonitorEffect.PROBE_AMAP
+                } else AmapMonitorEffect.NONE
+            } else if (nowMs - staleSinceMs >= staleConfirmMs) {
                 state = AmapRouteState.IDLE
+                lastEvidenceSource = "stale_unconfirmed_expired"
+                releasedByReason = "amap_stale_expired"
                 staleSinceMs = 0L
                 AmapMonitorEffect.AMAP_EXPIRED
             } else AmapMonitorEffect.NONE
@@ -158,6 +206,8 @@ class AmapRouteMonitor(
             val probeStart = unknownProbeStartedMs
             if (probeStart != null && nowMs - probeStart >= unknownGraceMs) {
                 state = AmapRouteState.IDLE
+                lastEvidenceSource = "cold_start_probe_timeout"
+                releasedByReason = "cold_start_unanswered"
                 unknownProbeStartedMs = null
                 AmapMonitorEffect.STATE_CHANGED
             } else AmapMonitorEffect.NONE
@@ -167,9 +217,25 @@ class AmapRouteMonitor(
 
     fun nextCheckDelayMs(nowMs: Long): Long? = when (state) {
         AmapRouteState.ACTIVE -> (activeTimeoutMs - (nowMs - lastActiveEvidenceMs)).coerceAtLeast(1L)
-        AmapRouteState.STALE -> (staleConfirmMs - (nowMs - staleSinceMs)).coerceAtLeast(1L)
+        AmapRouteState.STALE -> {
+            if (hadConfirmedActive) {
+                val untilMax = (confirmedActiveMaxSilenceMs - (nowMs - lastActiveEvidenceMs)).coerceAtLeast(1L)
+                val untilProbe = (activeTimeoutMs - (nowMs - lastProbeMs)).coerceAtLeast(1L)
+                minOf(untilMax, untilProbe)
+            } else {
+                (staleConfirmMs - (nowMs - staleSinceMs)).coerceAtLeast(1L)
+            }
+        }
         AmapRouteState.UNKNOWN -> unknownProbeStartedMs?.let { (unknownGraceMs - (nowMs - it)).coerceAtLeast(1L) }
         AmapRouteState.IDLE, AmapRouteState.ENDED -> null
+    }
+
+    fun directAllowReason(): String = when (state) {
+        AmapRouteState.UNKNOWN -> "blocked_unknown"
+        AmapRouteState.ACTIVE -> "blocked_amap_active"
+        AmapRouteState.STALE -> "blocked_amap_stale_confirming"
+        AmapRouteState.ENDED -> if (releasedByReason != "none") releasedByReason else "amap_ended_confirmed"
+        AmapRouteState.IDLE -> if (releasedByReason != "none") releasedByReason else "amap_idle_confirmed"
     }
 
     fun allowsDirectForCarPlay(): Boolean = state == AmapRouteState.IDLE || state == AmapRouteState.ENDED
@@ -178,6 +244,7 @@ class AmapRouteMonitor(
         const val DEFAULT_ACTIVE_TIMEOUT_MS = 30_000L
         const val DEFAULT_STALE_CONFIRM_MS = 3_000L
         const val DEFAULT_UNKNOWN_GRACE_MS = 2_000L
+        const val DEFAULT_CONFIRMED_ACTIVE_MAX_SILENCE_MS = 180_000L
     }
 }
 

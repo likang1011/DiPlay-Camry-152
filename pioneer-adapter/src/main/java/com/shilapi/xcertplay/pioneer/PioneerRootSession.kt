@@ -19,6 +19,9 @@ object PioneerRootSession {
     @Volatile private var cachedReady: JSONObject? = null
     @Volatile private var launchError: Throwable? = null
     @Volatile private var announcedRootPid = 0
+    @Volatile private var lastBootstrapDurationMs: Long = -1L
+    @Volatile private var skipDex2OatAttempted = false
+    @Volatile private var usedDex2OatFallback = false
     private val cancellations = java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
         java.util.concurrent.ArrayBlockingQueue<Runnable>(32), { task -> Thread(task, "root-ipc-cancel").apply { isDaemon = true } })
 
@@ -33,6 +36,7 @@ object PioneerRootSession {
         val root = File(app.filesDir, "root-init").apply { mkdirs(); Os.chmod(path, 0x1c0) }
         val token = UUID.randomUUID().toString()
         val file = File(root, "$token.json")
+        val errFile = File(root, "$token.err")
         val now = SystemClock.elapsedRealtime()
         file.writeText(JSONObject().put("token", token).put("camryAdaptation", CamryAdaptation.requestMode())
             .put("package", app.packageName).put("uid", app.applicationInfo.uid).put("apk", app.applicationInfo.sourceDir)
@@ -41,6 +45,9 @@ object PioneerRootSession {
             .put("state", "PENDING").put("requestedAtMs", now).put("expiresAt", now + 60_000).toString())
         Os.chmod(file.path, 0x180)
         descriptor = file; launchError = null
+        skipDex2OatAttempted = true
+        usedDex2OatFallback = false
+        lastBootstrapDurationMs = -1L
         PioneerConnectionTasks.restart("root"); PioneerConnectionTasks.update("root", "RUNNING")
         val observer = object : FileObserver(root.path, FileObserver.MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
@@ -50,13 +57,53 @@ object PioneerRootSession {
         Thread({
             try {
                 // The firmware Binder is used only to bootstrap this single Java root host.
-                val command = "CLASSPATH=${PioneerRootDispatcher.quote(app.applicationInfo.sourceDir)} /system/bin/app_process -Xcompiler-option --compiler-filter=interpret-only /system/bin " +
-                    "com.shilapi.xcertplay.pioneer.PioneerRootSessionHelper ${PioneerRootDispatcher.quote(file.path)} </dev/null >/dev/null 2>&1 &"
-                PioneerRootDispatcher.dispatch(command)
+                val primaryCommand = buildBootstrapCommand(
+                    apkPath = app.applicationInfo.sourceDir,
+                    filePath = file.path,
+                    skipDex2Oat = true,
+                    errPath = errFile.path,
+                )
+                var fallbackDispatched = false
+                try {
+                    PioneerRootDispatcher.dispatch(primaryCommand)
+                } catch (dispatchError: Throwable) {
+                    if (isUnsupportedDex2OatOption(dispatchError.message.orEmpty())) {
+                        usedDex2OatFallback = true
+                        fallbackDispatched = true
+                        PioneerRootDispatcher.dispatch(
+                            buildBootstrapCommand(
+                                apkPath = app.applicationInfo.sourceDir,
+                                filePath = file.path,
+                                skipDex2Oat = false,
+                                errPath = errFile.path,
+                            ),
+                        )
+                    } else throw dispatchError
+                }
                 val deadline = now + 60_000
                 while (descriptor == file && SystemClock.elapsedRealtime() < deadline) {
                     val state = runCatching { JSONObject(file.readText()) }.getOrNull()
-                    if (state != null && validReady(state)) { markReady(app, state); break }
+                    if (state != null && validReady(state)) {
+                        lastBootstrapDurationMs = (SystemClock.elapsedRealtime() - now).coerceAtLeast(0L)
+                        markReady(app, state)
+                        break
+                    }
+                    if (!fallbackDispatched && state?.optString("state") == "PENDING") {
+                        val stderr = runCatching { if (errFile.exists() && errFile.length() > 0) errFile.readText().take(2048) else "" }.getOrDefault("")
+                        if (isUnsupportedDex2OatOption(stderr)) {
+                            usedDex2OatFallback = true
+                            fallbackDispatched = true
+                            runCatching { errFile.delete() }
+                            PioneerRootDispatcher.dispatch(
+                                buildBootstrapCommand(
+                                    apkPath = app.applicationInfo.sourceDir,
+                                    filePath = file.path,
+                                    skipDex2Oat = false,
+                                    errPath = errFile.path,
+                                ),
+                            )
+                        }
+                    }
                     if (state?.optString("state") in setOf("ERROR", "CLOSED"))
                         error("ROOT_SERVICE_START_FAILED ${state?.optString("error")}")
                     synchronized(lock) { if (cachedReady == null) lock.wait(1000) }
@@ -65,7 +112,11 @@ object PioneerRootSession {
             } catch (error: Throwable) {
                 synchronized(lock) { if (descriptor == file && cachedReady == null) launchError = error }
             }
-            finally { observer.stopWatching(); synchronized(lock) { lock.notifyAll() } }
+            finally {
+                runCatching { errFile.delete() }
+                observer.stopWatching()
+                synchronized(lock) { lock.notifyAll() }
+            }
         }, "root-service-launch").apply { isDaemon = true; start() }
     }
 
@@ -216,6 +267,35 @@ object PioneerRootSession {
         } } }
     }
 
-    fun status(): JSONObject = cachedReady?.let { JSONObject(it.toString()) } ?: JSONObject().put("state", "NOT_READY")
+    internal fun buildBootstrapCommand(
+        apkPath: String,
+        filePath: String,
+        skipDex2Oat: Boolean,
+        errPath: String = "/dev/null",
+    ): String {
+        val dexFlag = if (skipDex2Oat) "-Xnodex2oat " else ""
+        val stderrTarget = if (errPath == "/dev/null") "/dev/null" else PioneerRootDispatcher.quote(errPath)
+        return "CLASSPATH=${PioneerRootDispatcher.quote(apkPath)} /system/bin/app_process " +
+            "${dexFlag}-Xcompiler-option --compiler-filter=interpret-only /system/bin " +
+            "com.shilapi.xcertplay.pioneer.PioneerRootSessionHelper ${PioneerRootDispatcher.quote(filePath)} " +
+            "</dev/null >/dev/null 2>$stderrTarget &"
+    }
+
+    internal fun isUnsupportedDex2OatOption(stderr: String): Boolean {
+        if (stderr.isBlank()) return false
+        val lower = stderr.lowercase()
+        return lower.contains("-xnodex2oat") &&
+            (lower.contains("unrecognized") || lower.contains("unknown option") || lower.contains("unsupported"))
+    }
+
+    internal fun bootstrapDiagnostics(): Map<String, Any> = mapOf(
+        "skipDex2OatAttempted" to skipDex2OatAttempted,
+        "usedDex2OatFallback" to usedDex2OatFallback,
+        "lastBootstrapDurationMs" to lastBootstrapDurationMs,
+    )
+
+    fun status(): JSONObject = (cachedReady?.let { JSONObject(it.toString()) } ?: JSONObject().put("state", "NOT_READY")).apply {
+        bootstrapDiagnostics().forEach { (key, value) -> put(key, value) }
+    }
 
 }

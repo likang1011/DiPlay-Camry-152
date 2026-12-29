@@ -1228,6 +1228,8 @@ internal class VideoDecoder(
     // Likewise the low-latency decoder, not tried again once another decoder had to take over; and what the
     // codec that tryConfigure started last was given.
     private var lowLatencyDecoderRefused = false
+    private val freescaleNoReorderPolicy = FreescaleNoReorderSessionPolicy()
+    private var configuredFreescaleNoReorder = false
     private var startedLowLatency = false
     private var startedPictureOrder = false
     private var submittedFrameLogged = false
@@ -1394,6 +1396,16 @@ internal class VideoDecoder(
         if (error is IllegalStateException) {
             dropMtkTuning("codec failed during $stage")
             dropMtkCodec2LowLatency("codec failed during $stage")
+            if (freescaleNoReorderPolicy.onRuntimeCodecFailure(
+                    configuredWithNoReorder = configuredFreescaleNoReorder,
+                    stage = stage,
+                    running = running,
+                    hasOutputSurface = outputSurface != null,
+                    error = error,
+                )
+            ) {
+                report("Freescale disreorder=1 dropped for session: codec failed during $stage")
+            }
         }
         // A codec can accept the rate and still fail once it runs (start errors may surface on
         // later calls): one that failed before its first frame with it is not given it again.
@@ -1521,6 +1533,7 @@ internal class VideoDecoder(
             report("surface render observer enabled=$observed")
         }
         configuredRate = used?.operatingRate ?: 0
+        configuredFreescaleNoReorder = configured?.freescaleNoReorder == true
         configuredMtkMode = configured?.mtkMode ?: MtkDecoderMode.NONE
         configuredMtkCodec2LowLatency = configured != null && requestedMtkCodec2 != null &&
             configured.codecName.equals(requestedMtkCodec2, ignoreCase = true)
@@ -1579,6 +1592,7 @@ internal class VideoDecoder(
         csd: List<ByteArray>,
         attempt: DecoderAttempt,
         mtkMode: MtkDecoderMode,
+        resolvedCodecName: String? = attempt.codecName,
     ): MediaFormat =
         MediaFormat.createVideoFormat(mime, width, height).apply {
             if (attempt.tuned) {
@@ -1587,7 +1601,7 @@ internal class VideoDecoder(
                 if (attempt.operatingRate > 0) setInteger(MediaFormat.KEY_OPERATING_RATE, attempt.operatingRate)
             }
             mtkMode.formatKeys().forEach { setInteger(it, 1) }
-            if (attempt.tuned && (attempt.codecName?.contains("Freescale", ignoreCase = true) == true)) {
+            if (freescaleNoReorderPolicy.shouldApply(attempt.tuned, resolvedCodecName)) {
                 setInteger("disreorder", 1)
             }
             csd.forEachIndexed { index, bytes -> setByteBuffer("csd-$index", ByteBuffer.wrap(bytes)) }
@@ -1597,6 +1611,7 @@ internal class VideoDecoder(
         val codec: MediaCodec,
         val codecName: String,
         val mtkMode: MtkDecoderMode,
+        val freescaleNoReorder: Boolean = false,
     )
 
     private fun tryConfigure(
@@ -1610,6 +1625,7 @@ internal class VideoDecoder(
         var candidate: MediaCodec? = null
         var mtkMode = MtkDecoderMode.NONE
         var codecName = attempt.codecName ?: "default"
+        var appliedNoReorder = false
         var phase = "create"
         var phaseStartNs = System.nanoTime()
         val startedNs = phaseStartNs
@@ -1619,7 +1635,8 @@ internal class VideoDecoder(
             val createdName = runCatching { codec.name }.getOrNull().orEmpty()
             codecName = createdName.ifEmpty { codecName }
             mtkMode = appliedMtkDecoderMode(attempt.mtkMode, createdName)
-            val format = buildFormat(mime, csd, attempt, mtkMode)
+            appliedNoReorder = freescaleNoReorderPolicy.shouldApply(attempt.tuned, codecName)
+            val format = buildFormat(mime, csd, attempt, mtkMode, resolvedCodecName = codecName)
             phase = "configure"
             phaseStartNs = System.nanoTime()
             val lowLatency = attempt.tuned && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -1632,7 +1649,7 @@ internal class VideoDecoder(
             if (pictureOrder) format.setInteger(PICTURE_ORDER_PARAMETER, 1)
             var active = codec
             if (needsFullRangeColor(codecName)) {
-                val ranged = buildFormat(mime, csd, attempt, mtkMode)
+                val ranged = buildFormat(mime, csd, attempt, mtkMode, resolvedCodecName = codecName)
                 if (lowLatency) ranged.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                 vendorKeys.forEach { ranged.setInteger(it, 1) }
                 if (pictureOrder) ranged.setInteger(PICTURE_ORDER_PARAMETER, 1)
@@ -1663,12 +1680,18 @@ internal class VideoDecoder(
             val configuredName = runCatching { active.name }.getOrNull().orEmpty()
                 .ifEmpty { createdName }
                 .ifEmpty { attempt.codecName ?: "default" }
-            ConfiguredVideoDecoder(active, configuredName, mtkMode)
+            ConfiguredVideoDecoder(active, configuredName, mtkMode, appliedNoReorder)
         } catch (error: Exception) {
             val phaseMs = (System.nanoTime() - phaseStartNs) / 1_000_000
             val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000
             runCatching { candidate?.release() }.onFailure {
                 Log.w(TAG, "video decoder candidate release failed name=$codecName", it)
+            }
+            if (appliedNoReorder && error is IllegalStateException && (phase == "configure" || phase == "start")) {
+                if (freescaleNoReorderPolicy.disableForSession()) {
+                    report("Freescale disreorder=1 dropped at $phase")
+                    return tryConfigure(mime, csd, surface, attempt, atOnce)
+                }
             }
             reportFailure("stage=configure phase=$phase phaseMs=$phaseMs elapsedMs=$elapsedMs " +
                 "tuned=${attempt.tuned} operatingRate=${attempt.operatingRate} " +
@@ -2046,6 +2069,7 @@ internal class VideoDecoder(
             awaitNotDequeuing(codec)
         }
         configuredRate = 0
+        configuredFreescaleNoReorder = false
         configuredMtkMode = MtkDecoderMode.NONE
         configuredMtkCodec2LowLatency = false
         configuredFullRange = false

@@ -5534,6 +5534,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             navigationPromptAudioFocus = AirPlayPersistence.loadNavigationPromptAudioFocus(this),
             initializeAudioStack = audioPlan.initializeAudioStack,
             silentHold401Slot = audioPlan.silentHold401Slot,
+            wirelessTransport = wirelessEnabled,
         )
     }
 

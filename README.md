@@ -1,80 +1,133 @@
 # DiPlay-Camry-152
 
-> **基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)（`v0.2.22` + `v0.2.23` 精选补丁）针对 2021 款丰田凯美瑞（8.5 代先锋 A 导航 / 152 固件）深度适配的 CarPlay 专版。**
+> **基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)（`v0.2.22` 起步并持续精选合入 `v0.2.23` 及后续上游稳定性补丁）针对 2021 款丰田凯美瑞（8.5 代先锋 A 导航 / 152 固件）深度适配与优化的 CarPlay 专版。**
 
-[上游英文说明](docs/UPSTREAM-README.md) · [上游中文说明](docs/UPSTREAM-README.zh-CN.md) · [构建说明](docs/BUILD.md) · [第三方许可](docs/THIRD_PARTY_NOTICES.md)
+[上游英文说明](docs/UPSTREAM-README.md) · [上游中文说明](docs/UPSTREAM-README.zh-CN.md) · [安装指南](docs/INSTALL.md) · [兼容性说明](docs/COMPATIBILITY.md) · [构建说明](docs/BUILD.md) · [第三方许可](docs/THIRD_PARTY_NOTICES.md)
 
 ---
 
-## 目标车机与验证基线
+## 一、目标车机与实证硬件基线
 
 | 项目 | 已验证硬件 / 系统基线 |
 |---|---|
 | 车型 / 主机 | 2021 款丰田凯美瑞 2.5G 豪华版（XV70 8.5 代）/ 原厂先锋 A 导航（`jp.pioneer.ceam.*`） |
-| 软件版本 / 构建 | `1.000152_1`（152 固件）/ `2.0.0-rfp-rc6` |
-| SoC / 架构 | NXP i.MX6 四核 Cortex-A9（仅 32 位 `armeabi-v7a` / `armeabi`） |
-| 系统 / 分辨率 | Android 7.1.2（API 25）/ 1280×720（160 dpi） |
-| 视频解码 | Freescale VPU 硬解 H.264；**无 HEVC 硬解**（`loadDirectVideoOutput` 默认开启直通） |
-| 安装包名槽位 | 默认 `com.tencent.mm`（替换原车无用 CarLife 槽位，**严禁覆盖** `com.gtmc.app.fengyunyx.b819` 丰云悦享） |
+| 车机软件版本 / 构建 | `1.000152_1`（152 固件）/ `2.0.0-rfp-rc6`（`user` / `release-keys`） |
+| SoC / CPU 架构 | NXP i.MX6 四核 Cortex-A9（仅 32 位 `armeabi-v7a` / `armeabi`，无 64 位） |
+| 系统 / 屏幕 | Android 7.1.2（API 25）/ 1280×720（160 dpi） |
+| 权限基线 | 普通应用权限（**无永久 `su` / root**），所有高级功能均支持无感降级 |
+| 视频解码 | Freescale VPU 硬解 H.264；**无 HEVC 硬解**（`SurfaceView` 直通默认开启） |
+| 安装包名槽位 | 默认 `com.tencent.mm`（替换原车白名单中无用 CarLife 槽位，**严禁覆盖** `com.gtmc.app.fengyunyx.b819` 丰云悦享） |
 
-> 本仓库仅适配上述凯美瑞先锋 A 导航车机；其他车型或固件版本不保证兼容性。
+> 本仓库仅面向上述凯美瑞先锋 A 导航 152 固件车机；其他丰田先锋主机（亚洲龙、RAV4 等）或其他固件版本不保证开箱兼容。
 
 ---
 
-## 本仓库修改内容总览
+## 二、相对上游 DiPlay 的全部修改与定制总览
 
-### 1. 先锋 A 导航平台核心适配
-- **原车音频通道与 401 媒体槽**：对接先锋音源管理与音频焦点重申（`PioneerMediaRoute` / `PioneerMediaSource`），支持 401 媒体槽激活与媒体时钟微调（`wiredAudioClockTrimEnabled`、`disreorder=1`）。
-- **麦克风抢占与通话保活**：会话级麦克风角色锁定（`PioneerMicrophoneRole` / `PioneerRecordFocus`），防止原车语音助手在通话/Siri 期间抢占输入通道，并保留 PCM 包预算控制（`withPcmPacketBudget()`）。
-- **有线 USB 与用户态 IPv6 协议栈**：采用 DirectBuffer 批量传输（`UsbBulkTransfer`）与 NTB16 组包（`Ntb16Codec`）减少弱 CPU GC 停顿；内置用户态 lwIP 2.2.1 IPv6 桥接（`UserspaceLwip*` / `Ipv6NcmBridge`）绕过 Android 7.x 内核 TUN 限制。
-- **视频与方向盘按键**：内置 FFmpeg 7.1.1 软解兜底（`FfmpegVideoDecoder`）与方向盘 Seek / Siri / MODE 按键映射，同时保留导航输出过滤守卫。
+### 1. 先锋 A 导航平台与凯美瑞 152 底层适配
+- **USB 传输与 `IPODPlayer` 驱动解绑**：
+  - 原生层（`pioneer-adapter/src/main/cpp/`）实现 `pioneer_usb`（自动解绑原车 `IPODPlayer` 对 iPhone 接口的占用）与 `pioneer_vpn`（异步多 URB 收发管线），配合 `UsbBulkTransfer` DirectBuffer 零拷贝批量传输与 `Ntb16Codec`（2048 字节上限）降低弱 CPU GC 停顿。
+  - CMake 严格按 `ANDROID_ABI STREQUAL "armeabi-v7a"` 隔离 `-mtune=cortex-a9 -mfpu=neon` 编译参数，保证非 ARMv7 架构也能正常编译。
+- **用户态网络栈与加解密优化**：
+  - 内置 `128 KB` 用户态 lwIP 2.2.1 IPv6 协议栈（`UserspaceLwip*` / `Ipv6NcmBridge`）绕过 Android 7.x 车机内核 TUN 限制；锁定 BoringSSL NEON ChaCha20 硬件加速路径。
+- **音频通道、401 媒体槽与麦克风仲裁**：
+  - 对接先锋音源管理、401 媒体槽激活、蓝牙/USB 音源切换及音频焦点重申（`PioneerMediaRoute` / `PioneerMediaSource` / `PioneerBluetoothRoute` / `PioneerUsbRoute`），适配原车后区功放行为与 `disreorder=1`、PCM 包预算（`withPcmPacketBudget()`）。
+  - 会话级麦克风角色锁定（`PioneerMicrophoneRole` / `PioneerRecordFocus`），防止原车语音助手在通话或 Siri 期间抢占录音输入，支持 2 声道 / 48 kHz 音频塑形与静音间隙功放保活。
+  - `StereoPcmConverter`：每音频工作线程复用 PCM 与 401 输出缓冲，按流保留相位与前帧，跨包流式转换零额外分配。
+- **视频解码与显示适配**：
+  - `loadDirectVideoOutput`（`SurfaceView` 直通）默认开启，规避 Vivante GPU 在 `TextureView` 下的降帧；保留 FFmpeg 7.1.1 H.264 软解兜底（`FfmpegVideoDecoder` / `HevcSupport`）与 20/25/30 fps 帧率选项。
+  - 适配隐藏底栏箭头、有线 1 A 默认充电电流回退，以及基于无障碍服务的 USB 授权弹窗自动确认。
+- **方向盘按键与仪表/HUD 联动**：
+  - 支持先锋有线方向盘 Seek / Siri / MODE 键映射（`WheelKeyService` / `CarPlayMediaKeys`）。
+  - 对接先锋 `MeterServer` / `SettingServer` 仪表导航指引与歌名元数据（`CeamInstrumentMediaSink` / `setAudioIQTInfo`）；**严格遵守本车 `MeterNaviInfo` 无道路限速字段的实证基线，不伪造限速**。
+  - **可降级 HUD 所有权机制**：保留可选的增强过滤路径，但在无 root / 过滤不可用时移除硬阻断门禁，支持自动无感降级为普通权限直写；`PioneerHudMapOwnership.snapshot()` 在 `fallback_direct` 模式下 `"held"` 字段与 `mayClear()` 严格对齐。
+- **安全与白名单槽位保护**：
+  - `mobile/build.gradle.kts` 锁定 `com.tencent.mm` 白名单槽位并内置防误覆盖 `com.gtmc.app.fengyunyx.b819` 的构建期校验。
 
-### 2. 外部 DSP / 车机蓝牙直连模式与显隐门控
+### 2. 外部 DSP / 车机蓝牙直连双模架构与显隐门控
 - **双模式音频架构（`CamryAudioMode`）**：
-  - **车机标准出声（401 模式，默认）**：CarPlay 音乐与导航由车机原厂通道输出，开箱即用。
-  - **外部 DSP / 蓝牙直连（`HIFI_DSP_BLUETOOTH`）**：不提供 CarPlay 音频输出，由 iPhone 直连外部 DSP 蓝牙；支持可选的 **401 媒体槽静音占位**（`settings_dsp_silent_hold_401`），在外部 DSP 模式下保活仪表盘歌名元数据与方向盘切歌。
-- **显隐门控（`shouldShowDspControls`）**：默认保持首页与设置界面简洁，仅在开启「车机蓝牙出声」后解锁显示首页 DSP 切换胶囊、侧边栏快捷切换、iOS 快捷指令指引与音频链路状态。
-- **Siri 按键旁路提示**：DSP 旁路无 CarPlay 麦时，按方向盘语音键会弹出提示引导使用手机语音或切回车机出声（`dsp_voice_key_bypass_hint`）。
+  - **车机标准出声（401 模式，默认）**：CarPlay 音乐与导航由车机 401 原厂通道输出，开箱即用。
+  - **外部 DSP / 蓝牙直连（`HIFI_DSP_BLUETOOTH`）**：CarPlay 走 Display-Only 模式，由 iPhone 直连外部 DSP 蓝牙；支持可选的 **401 媒体槽静音占位**（`settings_dsp_silent_hold_401`），保活仪表盘歌名元数据与方向盘切歌。
+- **显隐门控（`shouldShowDspControls`）**：默认保持首页与设置简洁，仅在用户开启「车机蓝牙出声」后解锁显示首页 DSP 切换胶囊、侧边栏快捷切换、iOS 快捷指令指引与音频链路状态。
+- **Siri 按键旁路提示**：DSP 旁路模式下按方向盘语音键会弹出引导横幅（`dsp_voice_key_bypass_hint`），Activity 销毁时自动清理定时回调。
 
-### 3. 无线蓝牙串口稳定性增强
-- 在 `shared/src/p1Wireless/` 隔离区增加多配对手机 `0x80` Apple 串口位清理（`PioneerAppleSerialProfilePolicy`）、HFP/A2DP 稳定窗口等待（`PioneerBluetoothReadiness.awaitStable`）及 `index0` 异常占用释放逻辑（`PioneerSerialConnection` / `PioneerCallbackRepair`），并保留 `CamryAdaptation` 门禁。
+### 3. 本仓库深度优化（B2 / B3：视频预算、双导航仲裁、静默启动与车机保电）
+- **视频收流与解码队列边界控制**：
+  - 新增 `ScreenInbox` 将读取中、排队及解密中的消息纳入统一内存预算，正常 EOF 保序排空，主动取消立即唤醒等待方，并拦截负数包长。
+  - `VideoDecodeQueue` 维持 60 帧 / 8 MiB 上限，上溢时主动请求重同步，防止弱 CPU 车机内存膨胀与延迟累积。
+- **双导航仲裁与高德状态机（`AmapRouteState` / `AmapRouteMonitor`）**：
+  - 在 `CamryNavigation.kt` 与 `CamryNavigationRuntime.kt` 实现显式高德状态机（`UNKNOWN` / `IDLE` / `ACTIVE` / `ENDED` / `STALE`）与原子只读快照 `NavigationStateSnapshot`，消除跨线程非原子复合读。
+  - 高德广播严格过滤巡航包，仅在 `KEY_TYPE=10001` 同时具备有效剩余距离、总距离与真实转向图标时判定为正式导航（`ACTIVE`）。
+  - **冷启动 `UNKNOWN` 退出边界**：无 root/无 Frida 车机冷启动全程未开高德时，CarPlay 开始导航先发 `10019` 查询广播，2 秒内无高德活跃回执则转 `IDLE` 放行降级直写 HUD，避免日常纯 CarPlay 主力场景卡死。
+  - **高德异常退出超时释放**：`ACTIVE` 超过 30 秒无有效 `10001` 广播转 `STALE` 并发广播复核，3 秒仍无活跃回执自动释放高德占位并恢复 CarPlay HUD 与导航播报；401 路径在 `CamryGuidance.suppressPhone` 生效时同步跳过 PCM 写入、`NavigationPlayback.played` 上报且不申请音频焦点。
+  - **双选弹窗生命周期修复**：`CamryNavigationRuntime` 与 `CamryRecovery` 在 `Activity.onPause()` 时仅 `dismiss()` 临时隐藏窗口、**保留挂起请求与原 15 秒绝对截止时间**，`onResume()` 按剩余时间恢复（防倒车影像/车机弹窗误取消）；按键动作重构为 `ChoiceKeyAction` 枚举；全部中文弹窗文案迁移至全 11 国 `strings.xml`（`camry_*`）。
+- **轻量静默启动协调与 12V 电瓶熄屏保电**：
+  - `CamryBootService`：仅在 API 25 先锋适配且用户显式开启自启时由 `BootReceiver` 启动；`onCreate()` 与 `evaluate()` 立即检查 `PowerManager.isInteractive == false`（熄屏即退），15s/45s 共用起点、90s 绝对上限，提供 `videoConfigReady()`（避免等渲染首帧与 Activity Surface 死锁）及 `VehicleInterruptPort` 适配缝（未证实实车挡位源前保持未绑定）。
+  - `SessionPowerDeadline` & `DiPlaySessionService`：监听 `ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON` 与 `ACTION_USB_DEVICE_DETACHED`；熄屏 20 秒内亮屏复用会话，超时按 `elapsedRealtime` 补判并硬释放后台资源；USB 拔出区分已开数据通道（立即断开）与建连/角色切换期（10 秒有界宽限，既不误杀 iPhone 正常 USB 角色切换，又防止建连前拔线导致前台服务滞留）。
+  - `AirPlayPersistence.saveAutoStartOnBoot()` 先修改 `BootReceiver` 组件状态，失败时绝不写入偏好，保证设置页状态与系统组件强一致；`BootReceiver` 凯美瑞成功路径补齐 `StartupDiagnosticSnapshot.launchResult`。
 
-### 4. 离线车机 iAP2 自动校时（`0x4E0B`）
-- 在有线/无线 iAP2 识别声明、MFi 鉴权与主控制循环接入 `DeviceTimeUpdate (0x4E0B)` 解码（`Iap2DeviceTime`），锚定 `TrustedWallClock.localCalendar()` 并在 `CarPlayNightModeController` 注册监听，解决离线车机 RTC 停在旧日期或时区偏差时「跟随 CarPlay 日夜模式」不自动切换的问题。
+### 4. 无线蓝牙串口稳定性与离线车机校时
+- **无线蓝牙串口增强（`shared/src/p1Wireless/`）**：多配对手机 `0x80` Apple 串口位清理（`PioneerAppleSerialProfilePolicy`）、HFP/A2DP 稳定窗口等待（`PioneerBluetoothReadiness.awaitStable`）、`index0` 异常占用释放（`PioneerSerialConnection` / `PioneerCallbackRepair`），全程受 `CamryAdaptation` 门禁保护。
+- **离线车机 iAP2 自动校时（`0x4E0B`）**：在有线/无线 iAP2 识别、MFi 鉴权与主循环接入 `DeviceTimeUpdate (0x4E0B)` 解码（`Iap2DeviceTime`），锚定 `TrustedWallClock` 并联动 `CarPlayNightModeController`，解决离线车机 RTC 偏差导致日夜模式不自动切换的问题。
+- **导航显示组件长度声明与有界 `0x5200` 重试**：补齐 `MaxDestinationNameLength`（64）与 `MaxManeuverDescriptionLength`（128），新增 `Iap2RouteGuidanceRefresh`（2.5 秒间隔、最多 5 次、收到 `0x5201`/`0x5202`/`0x5204` 即停），仅在有线与 Wi-Fi 运行期隧道（`RUNTIME_TUNNEL`）启用。
 
-### 5. `DiPlay v0.2.23` 稳定性与体验补丁
-- **麦克风异步生命周期（`#1471` / `#1465`）**：引入 `MicrophoneLifecycleWorker` 异步管理启停，在 `MicrophoneUplink` 增加 `closed` 退出防抖并在 `CarPlayMediaEngine` 按 session 清理 `pendingMicrophone`。
-- **NCM USB 状态轮询与诊断（`#1463`）**：连接初期状态读取超时提高至 `300 ms`、使用 `16 KiB` 大对象池缓冲避免 ART GC 钉住阻塞，并接通 `ncmLinkOpening` 与 `ncmStatusNotification` 诊断。
-- **AirPlay 控制连接限流与配对前门禁（`#1425` / `#1426`）**：增加未配对前 `470` 状态门禁；新增 `AirPlayConnectionLimits` 与 `prePairWatchdog`（可在「设置 → 高级 → 连接」通过 `settings_limit_control_connections` 开启，默认关闭）。
-- **后台重连窗口与设置性能（`#1468` / `#1419`）**：后台重连保持前台全屏窗口尺寸（`CarPlayFrontWindow`）；缓存并复用设置菜单视图、`iconExecutor` 异步解码自定义车标（`CustomAirPlayIconRollback`）消除卡顿。
-- **其他体验与诊断（`#1460` / `#1411` / `#1458`）**：完善返回车机桌面诊断（`CarHomeStart`）、无线权限请求（`WirelessPermissions`）、`AudioChannel.reportName()`（`PHONE` 统一记为 `"CALL"`）、加解密耗时与 `VideoStats` 帧间距指标（`shownGap` / `bunched`）。
+### 5. 精选合入的上游 DiPlay（`v0.2.23` 及后续）稳定性补丁
+- **`#1471` / `#1465`**：`MicrophoneLifecycleWorker` 异步管理麦克风启停、`MicrophoneUplink` 关闭防抖、`CarPlayMediaEngine` 按 session 清理 `pendingMicrophone`。
+- **`#1463`**：NCM USB 初期状态读取超时提高至 `300 ms`、`16 KiB` 池化缓冲防 ART GC 钉住阻塞，接入 `ncmLinkOpening` / `ncmStatusNotification` 诊断。
+- **`#1425` / `#1426`**：AirPlay 配对前 `470` 状态门禁、`AirPlayConnectionLimits` 与 `prePairWatchdog`（`settings_limit_control_connections`，默认关闭）。
+- **`#1468` / `#1419`**：`CarPlayFrontWindow` 后台重连保持前台全屏窗口、设置菜单复用、`iconExecutor` 异步解码自定义车标（`CustomAirPlayIconRollback`）。
+- **`#1460` / `#1411` / `#1458`**：`CarHomeStart` 返回桌面诊断、`WirelessPermissions`、`AudioChannel.reportName()`（`PHONE` 记为 `"CALL"`）、加解密耗时与 `VideoStats` 帧间距指标（`shownGap` / `bunched`）。
+- **`#1478`**：`Iap2LinkChannel.close()` 与 `combineFailures()` 异常循环自抑制保护（`hasCycle`）。
+- **`#1480`**：`AndroidCarPlayLocationProvider` 实时定位回调改用 `SystemClock.elapsedRealtimeNanos()` 单调时钟判定新鲜度，避免离线车机 RTC 偏差误杀 GPS。
+- **`#1479`**：`ExistingWifiManager.onLost()` 3 秒瞬断宽限期、关闭时立即中断唤醒线程，并在锁内结合 `lossRevision` 校验，不重置原宽限截止时间。
 
-### 6. 2026-12-26 稳定性与导航订阅补充修复
-- **iAP2 通道关闭异常循环抑制保护（`#1478`）**：在 `Iap2LinkChannel.close()` 与 `combineFailures()` 中增加 `hasCycle` 检测，避免读取失败与关闭失败互相抑制引发 `StackOverflowError`。
-- **离线车机单调时钟定位新鲜度（`#1480`）**：`AndroidCarPlayLocationProvider` 对实时定位回调改用 `SystemClock.elapsedRealtimeNanos()` 单调时钟判定新鲜度（跨休眠不暂停），避免车机 RTC 偏差误杀实时 GPS（缓存的 `lastKnownLocation` 仍沿用时间戳比对并按时间戳择优）。
-- **同局域网 / 热点瞬断宽限期（`#1479`）**：`ExistingWifiManager.onLost()` 增加默认 3 秒宽限期（轮询间隔 200 ms，关闭时立即中断唤醒），同一链路瞬时重建时平滑接管而不触发无谓断线重连。
-- **导航显示组件完整长度声明与有界 `0x5200` 订阅重试**：补齐 `RouteGuidanceDisplayComponent` 的 `MaxDestinationNameLength`（64）与 `MaxManeuverDescriptionLength`（128），新增 `Iap2RouteGuidanceRefresh`（每 2.5 s 重试、最多 5 次、收到 `0x5201`/`0x5202`/`0x5204` 即停止），并限定仅在有线与 Wi-Fi 运行期隧道（`RUNTIME_TUNNEL`）启用，不干扰蓝牙引导链路。
-
-### 7. 安全与 Release 零开销门控
-- `BootReceiver` 与 `PhoneBluetoothReceiver` 默认 `enabled="false"`；
-- `VideoPipelineTrace.enabled = false`；
-- `DebugBridge` 仅在 `FLAG_DEBUGGABLE` 构建下允许启动，Release 构建零额外调试开销。
+### 6. 默认配置与 Release 零开销门控
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| 连接方式 | **有线 USB** | 已验证主力路径；无线默认关闭 |
+| 视频渲染 | **SurfaceView 直通** | 默认开启，适配 i.MX6 Freescale VPU H.264 硬解 |
+| 音频路由 | **401 车机媒体槽** | 开箱即用；开启「车机蓝牙出声」后解锁外部 DSP 双模控件 |
+| 开机自启 | **默认关闭** | `BootReceiver` / `PhoneBluetoothReceiver` 默认 `enabled="false"`；用户显式开启后走轻量限时静默协调 |
+| 调试与探针 | **Release 零开销** | `VideoPipelineTrace.enabled = false`；`DebugBridge` 仅在 `FLAG_DEBUGGABLE` 构建下允许启用 |
 
 ---
 
-## 构建说明
+## 三、构建与验证门禁
 
-与上游一致（详见 [docs/BUILD.md](docs/BUILD.md)），本仓库额外说明：
-- 使用 NDK `27.2.12479018` + CMake 构建原生库；
-- `local.properties` 需配置 `sdk.dir`（Android SDK），仅构建车机 32 位 ABI 与源码校验可执行：
+与上游一致（详见 [docs/BUILD.md](docs/BUILD.md)），本仓库额外约定：
+- 使用 JDK 21 + Gradle 9.5 + NDK `27.2.12479018`（或 CI 指定版本）+ CMake；
+- 遵循 **先全量单测与 Lint、再构建 ARMv7 APK** 的门禁分离原则（见 `.github/workflows/android.yml` 与 `AGENTS.md`）：
   ```sh
-  ./gradlew -PdiplaySourceOnly=true -PdiplayCarAbiOnly=true :mobile:lintDebug :mobile:assembleDebug
+  # 1. 全量单元测试与 Lint
+  ./gradlew -PdiplaySourceOnly=true -PdiplayCarAbiOnly=true \
+    :shared:testDebugUnitTest :common:testDebugUnitTest :home:testDebugUnitTest :pioneer-adapter:testDebugUnitTest \
+    :mobile:lintDebug :home:lintDebug :maphost:lintDebug
+
+  # 2. 全部通过后再单独构建 32 位 ARMv7 源码校验包
+  ./gradlew -PdiplaySourceOnly=true -PdiplayCarAbiOnly=true :mobile:assembleDebug
   ```
-- Git 仓库不包含任何签名证书（`.jks`）、个人车机隐私日志或私有 MFi 资产。
+- 本仓库不包含任何签名证书（`.jks`）、车机实采隐私日志或私有 MFi 认证资产。
 
 ---
 
-## 致谢与许可
+## 四、参考文档与外部技术标准
 
-- 本项目基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)（**GPL-3.0**）与 [xcertplay](https://github.com/shilapi/xcertplay)（**GPL-3.0**），首页与设置界面适配自 [DiAuto](https://github.com/shihabal3amri/DiAuto)（**AGPL-3.0**，见 `docs/licenses/`）。
+### 1. 仓库内上游文档
+- [上游英文说明](docs/UPSTREAM-README.md) · [上游中文说明](docs/UPSTREAM-README.zh-CN.md)
+- [安装与连接指南](docs/INSTALL.md) · [兼容性与排障](docs/COMPATIBILITY.md) · [连接可靠性说明](docs/CONNECTION_RELIABILITY.md)
+- [同局域网 / 现有 Wi-Fi 连接](docs/EXISTING_WIFI.md) · [无线流畅度优化](docs/SMOOTH_WIRELESS.md) · [无线诊断](docs/WIRELESS_DIAGNOSTICS.md)
+- [缓冲音频说明](docs/BUFFERED_AUDIO.md) · [方向盘导航音量](docs/NAVIGATION_WHEEL_VOLUME.md) · [仪表歌名卡片](docs/CLUSTER_MUSIC_CARD.md)
+- [启动器集成接口](docs/LAUNCHER_INTEGRATION.md) · [构建说明](docs/BUILD.md) · [测试指南](docs/TESTING.md) · [隐私声明](docs/PRIVACY.md) · [第三方开源许可](docs/THIRD_PARTY_NOTICES.md)
+
+### 2. 外部技术标准与平台文档
+- **Android 7.1.2（API 25）官方开发文档**：`MediaCodec`、`AudioTrack`、`AudioManager`（Audio Focus）、`UsbManager`、`VpnService`、`PowerManager`、`UsageStatsManager` 与 `AccessibilityService`。
+- **高德地图车机版标准广播协议**：`AUTONAVI_STANDARD_BROADCAST_SEND` / `AUTONAVI_STANDARD_BROADCAST_RECV`（`KEY_TYPE=10001` 引导信息、`KEY_TYPE=10019` 状态通知与查询）。
+- **底层开源协议与编解码组件**：[lwIP 2.2.1](https://savannah.nongnu.org/projects/lwip/)、[BoringSSL](https://boringssl.googlesource.com/boringssl/)、[FFmpeg 7.1.1](https://ffmpeg.org/)。
+- **目标车机硬件基线**：2021 款丰田凯美瑞（XV70 8.5 代）NXP i.MX6Q Cortex-A9 / Freescale VPU / 先锋 A 导航（152 固件）实车只读基线。
+
+---
+
+## 五、致谢与许可
+
+- 本项目基于 [DiPlay](https://github.com/shihabal3amri/DiPlay)（**GPL-3.0**）与 [xcertplay](https://github.com/shilapi/xcertplay)（**GPL-3.0**），首页与设置界面适配自 [DiAuto](https://github.com/shihabal3amri/DiAuto)（**AGPL-3.0**，详见 `docs/licenses/`）。
 - **免责声明**：本软件非 Apple 认证产品，按原样提供（AS-IS），不提供任何担保；请勿在行车过程中操作设置界面。

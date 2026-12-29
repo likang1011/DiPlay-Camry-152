@@ -25,7 +25,7 @@
 
         <receiver
             android:name="com.shilapi.xcertplay.BootReceiver"
-            android:enabled="false"
+            android:enabled="true"
             tools:replace="android:enabled" />
 
         <receiver

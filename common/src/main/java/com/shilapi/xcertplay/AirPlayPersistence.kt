@@ -577,9 +577,17 @@ object AirPlayPersistence {
             .apply()
     }
 
-    fun loadAutoStartOnBoot(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_AUTO_START_ON_BOOT, false)
+    internal fun defaultAutoStartOnBoot(context: Context): Boolean =
+        android.os.Build.VERSION.SDK_INT == 25 &&
+            com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(context)
+
+    fun loadAutoStartOnBoot(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_AUTO_START_ON_BOOT)) {
+            return prefs.getBoolean(KEY_AUTO_START_ON_BOOT, false)
+        }
+        return defaultAutoStartOnBoot(context)
+    }
 
     fun saveAutoStartOnBoot(context: Context, enabled: Boolean): Boolean {
         val applied = runCatching {

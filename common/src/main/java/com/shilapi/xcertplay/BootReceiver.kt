@@ -16,7 +16,7 @@ class BootReceiver : BroadcastReceiver() {
         StartupDiagnosticSnapshot.received(context, launchEnabled)
         if (!launchEnabled) return
         if (android.os.Build.VERSION.SDK_INT == 25 &&
-            com.shilapi.xcertplay.pioneer.PioneerWiredBackend.usesVehicleAdaptation(context)) {
+            com.shilapi.xcertplay.pioneer.CamryAdaptation.enabled(context)) {
             try {
                 context.startService(Intent(context, CamryBootService::class.java))
                 StartupDiagnosticSnapshot.launchResult(context)

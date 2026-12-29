@@ -19,15 +19,16 @@ internal interface VehicleInterruptPort {
     fun isInterrupted(): Boolean
 }
 
-/** Opt-in API 25 boot window. A USB attach launches the existing wired path independently. */
+/** Lightweight timed API 25 boot coordinator (Q2-C). Never pre-starts full projection or heavy AV stacks. */
 class CamryBootService : Service() {
     private val main = Handler(Looper.getMainLooper())
-    private val started = SystemClock.elapsedRealtime()
+    private val started = clock()
     private val bootWallTime = System.currentTimeMillis()
     private val policy = CamryStartup(started)
     private var connecting = false
     private var videoReady = false
     private var failed = false
+    private var otherAppOpened = false
     private var ended = false
     private var screenOffReceiverRegistered = false
     private val tick = Runnable { evaluate() }
@@ -40,8 +41,8 @@ class CamryBootService : Service() {
     override fun onCreate() {
         super.onCreate()
         current = this
-        // Never keep boot timers running or launch Amap if the head-unit screen is already off.
-        if (getSystemService(PowerManager::class.java)?.isInteractive == false) {
+        // Protect against screen-off or unknown power state: never run boot timers or grab screen.
+        if (getSystemService(PowerManager::class.java)?.isInteractive != true) {
             end()
             return
         }
@@ -60,32 +61,37 @@ class CamryBootService : Service() {
     private fun evaluate() {
         if (ended) return
         main.removeCallbacks(tick)
-        if (getSystemService(PowerManager::class.java)?.isInteractive == false) {
+        if (getSystemService(PowerManager::class.java)?.isInteractive != true) {
             end()
             return
         }
-        val now = SystemClock.elapsedRealtime()
+        val now = clock()
         val mode = getSystemService(AudioManager::class.java)?.mode
-        val interruptedByVehicle = vehicleInterrupt || (interruptPort?.isInterrupted() == true)
-        val blocked = mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION ||
-            mode == AudioManager.MODE_RINGTONE || interruptedByVehicle
-        val checkForeground = videoReady || failed || now - started >= 15_000
+        val callOrUnknownAudio = mode == null ||
+            mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
+        val interruptedByVehicle = vehicleInterrupt ||
+            vehicleStateUnknown ||
+            (interruptPort?.let { port -> runCatching { port.isInterrupted() }.getOrDefault(true) } == true)
+        val blocked = callOrUnknownAudio || interruptedByVehicle
+        val checkForeground = videoReady || failed || now - started >= 15_000L
         val action = policy.decide(
             now,
             connecting,
             videoReady,
             failed,
-            checkForeground && !blocked && mapOpenedManually(),
+            otherAppOpened || (checkForeground && !blocked && otherAppOpenedManually()),
             blocked,
         )
         when (action) {
             StartupAction.WAIT -> {
-                // Never leave an indefinite polling task behind a call or an unavailable vehicle signal.
+                // Never leave an indefinite polling task behind a call, reverse gear, or unknown vehicle signal.
                 if (now - started >= 90_000L) end()
                 else main.postDelayed(
                     tick,
                     if (blocked) 1000L else
-                        ((if (now - started < 15_000) 15_000L else 45_000L) - (now - started)).coerceAtLeast(1),
+                        ((if (now - started < 15_000L) 15_000L else 45_000L) - (now - started)).coerceAtLeast(1L),
                 )
                 return
             }
@@ -104,18 +110,45 @@ class CamryBootService : Service() {
         end()
     }
 
-    // A single deadline check complements the existing accessibility events. No recurring usage poll.
+    private fun resolvedHomePackages(): Set<String> =
+        HomeScreenMonitor.queryHomePackages(this) + CAMRY_HOME_PACKAGES
+
+    // A single deadline check complements foreground accessibility events. No recurring usage poll.
+    // Fails closed (returns true -> CANCEL) if UsageStats querying throws an unexpected error.
     @Suppress("DEPRECATION")
-    private fun mapOpenedManually(): Boolean = runCatching {
-        val usage = getSystemService(android.app.usage.UsageStatsManager::class.java)
-        val events = usage?.queryEvents(bootWallTime, System.currentTimeMillis()) ?: return false
-        val event = android.app.usage.UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.packageName == MAP && event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND) return true
+    private fun otherAppOpenedManually(): Boolean {
+        if (otherAppOpened) return true
+        val homePackages = resolvedHomePackages()
+        val testPackages = usageForegroundPackagesForTest
+        if (testPackages != null) {
+            val pkgs = runCatching { testPackages() }.getOrNull() ?: return true
+            return pkgs.any { isUserOpenedOtherApp(it, packageName, homePackages) }
         }
-        false
-    }.getOrDefault(false)
+        return runCatching {
+            val appOps = getSystemService(android.app.AppOpsManager::class.java)
+            val mode = appOps?.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                android.os.Process.myUid(),
+                packageName,
+            )
+            if (mode != android.app.AppOpsManager.MODE_ALLOWED) {
+                // On unrooted Camry 152, PACKAGE_USAGE_STATS is optional and ungranted by default.
+                // Fall back to HomeScreenMonitor real-time events instead of self-cancelling 15s AMap launch.
+                return false
+            }
+            val usage = getSystemService(android.app.usage.UsageStatsManager::class.java) ?: return true
+            val events = usage.queryEvents(bootWallTime, System.currentTimeMillis()) ?: return true
+            val event = android.app.usage.UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND &&
+                    isUserOpenedOtherApp(event.packageName, packageName, homePackages)) {
+                    return true
+                }
+            }
+            false
+        }.getOrDefault(true)
+    }
 
     private fun end() {
         ended = true
@@ -136,9 +169,27 @@ class CamryBootService : Service() {
 
     companion object {
         const val MAP = "com.autonavi.amapauto"
+        private val CAMRY_HOME_PACKAGES = setOf("jp.pioneer.ceam.home")
+        private val TRANSIENT_SYSTEM_PACKAGES = setOf("android", "com.android.systemui")
+
         @Volatile private var current: CamryBootService? = null
         @Volatile private var vehicleInterrupt = false
+        @Volatile private var vehicleStateUnknown = false
         @Volatile internal var interruptPort: VehicleInterruptPort? = null
+        @Volatile internal var clock: () -> Long = { SystemClock.elapsedRealtime() }
+        @Volatile internal var usageForegroundPackagesForTest: (() -> List<String>?)? = null
+
+        internal fun isUserOpenedOtherApp(
+            pkg: String?,
+            ownPackage: String,
+            homePackages: Set<String>,
+        ): Boolean {
+            if (pkg.isNullOrBlank()) return false
+            if (pkg == ownPackage) return false
+            if (pkg in homePackages) return false
+            if (pkg in TRANSIENT_SYSTEM_PACKAGES) return false
+            return true
+        }
 
         internal fun openMap(context: Context) {
             runCatching {
@@ -153,7 +204,13 @@ class CamryBootService : Service() {
             service.main.post { if (current === service) service.block() }
         }
 
-        fun manual() = update { end() }
+        fun manual() = update { otherAppOpened = true; end() }
+        fun onForegroundPackage(pkg: String) = update {
+            if (isUserOpenedOtherApp(pkg, packageName, resolvedHomePackages())) {
+                otherAppOpened = true
+                end()
+            }
+        }
         fun handshake() = update { connecting = true; evaluate() }
         /** Triggered once first valid video config/IDR or rendered frame is available without waiting on Activity Surface. */
         fun videoConfigReady() = update { videoReady = true; evaluate() }
@@ -162,6 +219,19 @@ class CamryBootService : Service() {
         fun interrupted(value: Boolean) {
             vehicleInterrupt = value
             update { evaluate() }
+        }
+        fun unknownState(value: Boolean) {
+            vehicleStateUnknown = value
+            update { evaluate() }
+        }
+
+        internal fun resetForTest() {
+            current = null
+            vehicleInterrupt = false
+            vehicleStateUnknown = false
+            interruptPort = null
+            clock = { SystemClock.elapsedRealtime() }
+            usageForegroundPackagesForTest = null
         }
     }
 }

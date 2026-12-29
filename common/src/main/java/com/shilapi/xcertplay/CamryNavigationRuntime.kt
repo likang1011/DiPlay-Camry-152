@@ -28,6 +28,17 @@ internal object CamryNavigationRuntime {
     private const val CHOICE_TIMEOUT_MS = 15_000L
     internal const val AMAP_SEND_ACTION = "AUTONAVI_STANDARD_BROADCAST_SEND"
     internal const val AMAP_RECV_ACTION = "AUTONAVI_STANDARD_BROADCAST_RECV"
+    internal const val KEY_TYPE_GUIDE_INFO = 10001
+    internal const val KEY_TYPE_AUTO_STATUS = 10019
+    internal const val KEY_TYPE_QUERY_LAST_AUTO_STATUS = 10061
+
+    // Verified against AMap 9.1.0.600087 AndroidProtocolExe.sendAutoStatus / AutoStatusDisAction DEX.
+    internal const val AMAP_STATE_NAVI_START = 8
+    internal const val AMAP_STATE_NAVI_STOP = 9
+    internal const val AMAP_STATE_DAY_MODE = 37
+    internal const val AMAP_STATE_NIGHT_MODE = 38
+    internal const val AMAP_STATE_ARRIVED_DESTINATION = 39
+    internal const val AMAP_STATE_NAVI_GUIDE_EXIT = 308
 
     private val main = Handler(Looper.getMainLooper())
     private val routes = CamryRoutes()
@@ -54,7 +65,7 @@ internal object CamryNavigationRuntime {
             if (intent.action != AMAP_SEND_ACTION) return
             runCatching {
                 when (intent.getIntExtra("KEY_TYPE", -1)) {
-                    10001 -> {
+                    KEY_TYPE_GUIDE_INFO -> {
                         // A cruise packet alone is not a route. Require remaining distance,
                         // total route distance and a real next maneuver together.
                         val remaining = intent.getIntExtra("ROUTE_REMAIN_DIS", -1)
@@ -64,7 +75,7 @@ internal object CamryNavigationRuntime {
                             ?: intent.getIntExtra("ICON", -1)
                         if (remaining > 0 && total >= remaining && icon >= 2) mapRoute(true)
                     }
-                    10019 -> if (intent.getIntExtra("EXTRA_STATE", -1) == 9) mapRoute(false)
+                    KEY_TYPE_AUTO_STATUS -> handleAutoStatus(intent.getIntExtra("EXTRA_STATE", -1))
                 }
             }
         }
@@ -163,11 +174,33 @@ internal object CamryNavigationRuntime {
     fun yieldsToMap(): Boolean = snapshot().owner == AMAP
     fun directAllowed(): Boolean = snapshot().directAllowed
 
+    private fun handleAutoStatus(state: Int) {
+        when (state) {
+            AMAP_STATE_NAVI_START -> mapRoute(true)
+            AMAP_STATE_NAVI_STOP,
+            AMAP_STATE_ARRIVED_DESTINATION,
+            AMAP_STATE_NAVI_GUIDE_EXIT,
+            -> mapRoute(false)
+            // Day/night callbacks must never start, refresh, or terminate navigation arbitration.
+            AMAP_STATE_DAY_MODE,
+            AMAP_STATE_NIGHT_MODE,
+            -> Unit
+            // Lifecycle (3/4/49/50/51/3033), cruise (24/25), simulation (10/11/12), reroute (305-307),
+            // GPS status, cross-map packets without EXTRA_STATE (-1), or unknown codes must never
+            // fabricate a formal route or prematurely terminate an active AMap route.
+            else -> Unit
+        }
+    }
+
     private fun probeAmapStatusLocked() {
         val ctx = registered ?: return
         runCatching {
+            // AMap 9.1.0 BroadcastDataHandle only dispatches KEY_TYPE=10061 (LastAutoStatusAction) on RECV,
+            // which re-emits KEY_TYPE=10019 on SEND. KEY_TYPE=10019 on RECV is silently dropped.
             ctx.sendBroadcast(
-                Intent(AMAP_RECV_ACTION).putExtra("KEY_TYPE", 10019),
+                Intent(AMAP_RECV_ACTION)
+                    .setPackage(CamryBootService.MAP)
+                    .putExtra("KEY_TYPE", KEY_TYPE_QUERY_LAST_AUTO_STATUS),
             )
         }
     }

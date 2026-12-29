@@ -105,7 +105,7 @@ internal class HomeScreenMonitor(context: Context, private val onChange: (Boolea
         /** Notifies of a foreground package change from an accessibility or system service. */
         fun notifyForegroundPackage(pkg: String) {
             CamryNavigationRuntime.foregroundPackage(pkg)
-            if (pkg == CamryBootService.MAP) CamryBootService.manual()
+            CamryBootService.onForegroundPackage(pkg)
             foregroundListener?.invoke(pkg)
         }
 

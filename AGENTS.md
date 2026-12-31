@@ -4,7 +4,14 @@ Instructions for coding agents that work on DiPlay.
 
 ## Checks
 
-For Camry, run all four debug unit-test suites and all three Lint tasks first:
+During development, bug fixes, and code review, run only the unit tests covering
+the modified classes or modules (use `--tests` filters to keep iteration fast):
+
+```sh
+./gradlew -PdiplayCarAbiOnly=true :shared:testDebugUnitTest --tests "*AffectedTest*"
+```
+
+Run the full Camry gate only when preparing an ARMv7 APK release/device build:
 
 ```sh
 ./gradlew -PdiplayCarAbiOnly=true :shared:testDebugUnitTest :common:testDebugUnitTest \
@@ -14,8 +21,11 @@ For Camry, run all four debug unit-test suites and all three Lint tasks first:
 
 Set `ANDROID_HOME` or `local.properties` if Gradle cannot find the SDK.
 
-Build the ARMv7 APK in a separate invocation only after these checks pass on
-the same source state. A failed or blocked check keeps APK assembly gated.
+Build the ARMv7 APK in a separate invocation after the release gate passes on
+the same source state. On Windows without symlink privileges,
+`AmbientWorkerOwnerLockSymlinkTest` (3 tests) fails due to OS permissions and
+`BydCarPlayCallQuotingTest` (2 tests) skips `/bin/sh`; verify those in WSL/CI
+when touching their code.
 
 ## Adding or moving a setting
 

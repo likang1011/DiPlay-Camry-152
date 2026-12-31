@@ -6335,6 +6335,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         startupFailure: WirelessStartupFailure? = null,
         englishReason: String = reason,
         knownCause: ConnectionFailureCause? = null,
+        immediate: Boolean = false,
     ) {
         if (!CarPlayBackgroundSession.isOwner(this)) return
         // Also when a retry is already pending and this loss is dropped: that retry must not skip.
@@ -6378,9 +6379,6 @@ open class CarPlayHostActivity : ComponentActivity() {
                 return
             }
         }
-        reconnectScheduled = true
-        callPopupSessionReady = false
-        updateCallPopupGuard()
         val generation = restartGeneration
         val delayMillis = if (startupDelay != null) {
             startupDelay
@@ -6390,6 +6388,14 @@ open class CarPlayHostActivity : ComponentActivity() {
             (RECONNECT_DELAY_MILLIS * (1L shl genericReconnectBudget.attempts.coerceAtMost(4))).coerceAtMost(30_000L)
         }
         if (startupFailure == null) genericReconnectBudget.recordAttempt()
+        if (immediate && startupDelay == null) {
+            appendLog("$reason; reconnecting immediately generation=$generation")
+            restartCarPlay("Reconnecting after $reason")
+            return
+        }
+        reconnectScheduled = true
+        callPopupSessionReady = false
+        updateCallPopupGuard()
         appendLog("$reason; retrying in ${delayMillis}ms generation=$generation startupFailure=$startupFailure startupRetries=${startupRetryBudget.retries}")
         val controlRunsAtFailure = controlRunningCount
         val runRetry = Runnable {
@@ -6645,7 +6651,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (deferredRetry != null) {
             deferredRetry.run()
         } else {
-            reconnectAfterLoss("Connection lost while settings were open")
+            reconnectAfterLoss("Connection lost while settings were open", immediate = true)
         }
     }
 

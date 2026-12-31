@@ -248,6 +248,10 @@ class CarPlayController(
     private val permissionGrant = AtomicBoolean(false)
     private val availabilityPollGeneration = AtomicInteger(0)
     private var permissionPollGeneration = 0
+    // Main-thread claim spans dispatch and the permission dialog.
+    private var reenumerationTarget: ReenumerationTargetSnapshot? = null
+    private var iphonePermissionTarget: UsbDevice? = null
+    private var permissionDispatched = false
     private var reenumerationAttempts = 0
     @Volatile private var wiredDeviceName: String? = null
     fun ownsWiredDevice(name: String): Boolean = wiredDeviceName == name
@@ -913,6 +917,13 @@ class CarPlayController(
             Thread.currentThread().interrupt()
             false
         }
+    }
+
+    /** Snapshot only the completion primitives, never the controller or its Activity callbacks. */
+    fun wiredCloseProbe(): () -> Boolean {
+        val finished = teardownComplete
+        val worker = executor
+        return { finished.count == 0L && worker.isTerminated }
     }
 
     private fun closeSetupStep(name: String, close: () -> Unit) {
@@ -2095,6 +2106,13 @@ class CarPlayController(
     }
 
     private fun startIphone() {
+        if (closed) return
+        if (Looper.myLooper() != mainHandler.looper) {
+            mainHandler.post { startIphone() }
+            return
+        }
+        iphonePermissionTarget = null
+        reenumerationTarget = null
         diagnosticRun.incrementAndGet()
         availabilityPollGeneration.incrementAndGet()
         permissionPollGeneration++
@@ -2125,7 +2143,6 @@ class CarPlayController(
                 "wired iPhone discovered vid=0x${device.vendorId.toString(16)} " +
                     "pid=0x${device.productId.toString(16)}",
             )
-            availabilityPollGeneration.incrementAndGet()
             requestIphonePermission(device)
         }
     }
@@ -2141,7 +2158,62 @@ class CarPlayController(
     }
 
     private fun requestIphonePermission(device: UsbDevice) {
-        mainHandler.post { doRequestIphonePermission(device) }
+        if (closed || iphonePermissionTarget != null) return
+        val generation = availabilityPollGeneration.incrementAndGet()
+        iphonePermissionTarget = device
+        permissionDispatched = false
+        mainHandler.post {
+            if (closed || generation != availabilityPollGeneration.get() || iphonePermissionTarget !== device) return@post
+            val target = validateIphoneClaim(device) ?: return@post
+            permissionDispatched = true
+            doRequestIphonePermission(target)
+        }
+    }
+
+    private fun sameIphoneNode(a: UsbDevice, b: UsbDevice): Boolean =
+        a.deviceName == b.deviceName && a.deviceId == b.deviceId &&
+            a.vendorId == b.vendorId && a.productId == b.productId
+
+    private fun validateIphoneClaim(device: UsbDevice): UsbDevice? {
+        val claimed = iphonePermissionTarget ?: return null
+        if (closed || !sameIphoneNode(claimed, device)) return null
+        val devices = iphoneHost.discover()
+        val target = devices.firstOrNull { sameIphoneNode(it, device) }
+        val snapshot = reenumerationTarget
+        if (target != null && (snapshot == null || selectTarget(snapshot, devices).matches(device.deviceName))) {
+            return target
+        }
+        resumeIphoneDiscovery()
+        return null
+    }
+
+    private fun clearIphonePermissionClaim() {
+        val hadDispatchedPermission = permissionDispatched
+        permissionDispatched = false
+        pendingUsbAdbGrants.clear()
+        iphonePermissionTarget = null
+        permissionPollGeneration++
+        availabilityPollGeneration.incrementAndGet()
+        if (hadDispatchedPermission && (phase == Phase.REENUMERATION || phase == Phase.IPHONE)) {
+            onStatus(
+                if (phase == Phase.REENUMERATION) CarPlayStatus.WaitingForReenumeration
+                else CarPlayStatus.WaitingForIphone,
+            )
+        }
+    }
+
+    private fun resumeIphoneDiscovery() {
+        clearIphonePermissionClaim()
+        scheduleIphoneRediscovery()
+    }
+
+    private fun scheduleIphoneRediscovery() {
+        val snapshot = reenumerationTarget
+        if (snapshot == null) {
+            if (phase == Phase.IPHONE) checkIphoneAvailability()
+        } else if (phase == Phase.REENUMERATION) {
+            lookForReenumeratedIphone(snapshot, DEVICE_AVAILABILITY_POLL_INTERVAL_MILLIS)
+        }
     }
 
     private fun doRequestIphonePermission(device: UsbDevice, allowAdbFallback: Boolean = true) {
@@ -2172,6 +2244,7 @@ class CarPlayController(
                 }
             }
         } catch (error: Throwable) {
+            iphonePermissionTarget = null
             fail(error)
         }
     }
@@ -2202,6 +2275,7 @@ class CarPlayController(
                 if (closed || phase != grantPhase || permissionPollGeneration != grantGeneration) return@post
                 // A stale grant must not clear the same key owned by a newer reconnect generation.
                 pendingUsbAdbGrants.remove(key)
+                if (validateIphoneClaim(device) == null) return@post
                 if (requireUsbManager().hasPermission(device)) {
                     onIphonePermission(IphoneUsbHost.PermissionResult.Granted(device))
                 } else {
@@ -2212,6 +2286,12 @@ class CarPlayController(
     }
 
     private fun onIphonePermission(result: IphoneUsbHost.PermissionResult) {
+        val device = when (result) {
+            is IphoneUsbHost.PermissionResult.Granted -> result.device
+            is IphoneUsbHost.PermissionResult.Denied -> result.device
+        }
+        if (!permissionDispatched || validateIphoneClaim(device) == null) return
+        iphonePermissionTarget = null
         when (result) {
             is IphoneUsbHost.PermissionResult.Granted -> {
                 // The system broadcast and the polling fallback can both observe the grant.
@@ -2256,6 +2336,7 @@ class CarPlayController(
                 }
             }
             is IphoneUsbHost.PermissionResult.Denied -> {
+                permissionPollGeneration++
                 permissionGrant.set(true)
                 onStatus(CarPlayStatus.Failed("iPhone USB permission was denied"))
             }
@@ -2271,12 +2352,17 @@ class CarPlayController(
         val check = object : Runnable {
             override fun run() {
                 if (closed || generation != permissionPollGeneration) return
+                if (iphoneHost.discover().none { sameIphoneNode(it, device) }) {
+                    resumeIphoneDiscovery()
+                    return
+                }
                 if (requireUsbManager().hasPermission(device)) {
                     onIphonePermission(IphoneUsbHost.PermissionResult.Granted(device))
                     return
                 }
                 if (System.nanoTime() >= deadlineNanos) {
                     if (permissionGrant.compareAndSet(false, true)) {
+                        iphonePermissionTarget = null
                         onStatus(
                             CarPlayStatus.Failed(
                                 if (afterMissingUiAdbFailure) {
@@ -2301,24 +2387,25 @@ class CarPlayController(
         phase = Phase.REENUMERATION
         reenumerationAttempts += 1
         val snapshot = captureReenumerationSnapshot(device)
+        reenumerationTarget = snapshot
+        val generation = availabilityPollGeneration.incrementAndGet()
         connectionDiagnostic("USB transition requested count=$reenumerationAttempts")
         onStatus(CarPlayStatus.SelectingConfiguration)
         iphoneHost.requestCarPlayReenumerationAsync(device, executor) { transition ->
-            when (transition) {
-                IphoneUsbHost.TransitionResult.ReenumerationRequested -> {
-                    onStatus(CarPlayStatus.WaitingForReenumeration)
-                    mainHandler.post { watchReenumeration(snapshot) }
-                }
-                is IphoneUsbHost.TransitionResult.Failed -> if (fallbackAfterRejection) {
-                    connectionDiagnostic(
-                        "USB transition rejected; using the configuration the iPhone offers " +
-                            "error=${transition.error.message}",
-                    )
-                    mainHandler.post {
-                        if (!closed && phase == Phase.REENUMERATION) openDataPaths(device)
+            mainHandler.post {
+                if (closed || phase != Phase.REENUMERATION || reenumerationTarget !== snapshot ||
+                    generation != availabilityPollGeneration.get()) return@post
+                when (transition) {
+                    IphoneUsbHost.TransitionResult.ReenumerationRequested -> {
+                        onStatus(CarPlayStatus.WaitingForReenumeration)
+                        watchReenumeration(snapshot)
                     }
-                } else {
-                    fail(transition.error)
+                    is IphoneUsbHost.TransitionResult.Failed -> if (fallbackAfterRejection) {
+                        connectionDiagnostic("USB transition rejected; using offered configuration: " + transition.error.message)
+                        openDataPaths(device)
+                    } else {
+                        fail(transition.error)
+                    }
                 }
             }
         }
@@ -2340,27 +2427,43 @@ class CarPlayController(
      * ACTION_USB_DEVICE_ATTACHED. Refuses to guess blindly when pre-existing devices remain or
      * multiple unknown newcomers appear, and stops polling after [ReenumeratedIphoneSelection.POLL_TIMEOUT_MILLIS].
      */
-    private fun watchReenumeration(snapshot: ReenumerationTargetSnapshot) =
+    private fun watchReenumeration(snapshot: ReenumerationTargetSnapshot) {
+        reenumerationTarget = snapshot
         lookForReenumeratedIphone(snapshot, REENUMERATION_WAIT_MILLIS)
+    }
+
+    private fun selectTarget(snapshot: ReenumerationTargetSnapshot, devices: List<UsbDevice>): ReenumerationDecision {
+        val candidates = devices.map { device ->
+            ReenumerationCandidate(device.deviceName, runCatching { device.serialNumber }.getOrNull())
+        }
+        val elapsed = (SystemClock.elapsedRealtime() - snapshot.startedAtMillis).coerceAtLeast(0L)
+        return ReenumeratedIphoneSelection.select(snapshot, candidates, elapsed)
+    }
+
+    private fun ReenumerationDecision.matches(node: String): Boolean = when (this) {
+        is ReenumerationDecision.AdoptNewNode -> deviceName == node
+        is ReenumerationDecision.RecheckSameNode -> deviceName == node
+        else -> false
+    }
 
     private fun lookForReenumeratedIphone(snapshot: ReenumerationTargetSnapshot, delayMillis: Long) {
         val attempt = reenumerationAttempts
         val generation = availabilityPollGeneration.get()
         mainHandler.postDelayed({
             if (closed || phase != Phase.REENUMERATION || attempt != reenumerationAttempts ||
+                snapshot !== reenumerationTarget || iphonePermissionTarget != null ||
                 generation != availabilityPollGeneration.get()) return@postDelayed
             val iphones = iphoneHost.discover()
-            val candidates = iphones.map { dev ->
-                ReenumerationCandidate(
-                    deviceName = dev.deviceName,
-                    serial = runCatching { dev.serialNumber?.takeIf { it.isNotBlank() } }.getOrNull(),
-                )
-            }
             val elapsed = (SystemClock.elapsedRealtime() - snapshot.startedAtMillis).coerceAtLeast(0L)
-            when (val decision = ReenumeratedIphoneSelection.select(snapshot, candidates, elapsed)) {
+            when (val decision = selectTarget(snapshot, iphones)) {
                 is ReenumerationDecision.RecheckSameNode -> {
+                    // Losing an early new-node claim resumes short polling, but must not
+                    // accelerate the original-node fallback.
+                    if (elapsed < REENUMERATION_WAIT_MILLIS) {
+                        lookForReenumeratedIphone(snapshot, REENUMERATION_WAIT_MILLIS - elapsed)
+                        return@postDelayed
+                    }
                     val target = iphones.firstOrNull { it.deviceName == decision.deviceName } ?: return@postDelayed
-                    availabilityPollGeneration.incrementAndGet()
                     connectionDiagnostic(
                         "USB transition unanswered after ${elapsed}ms count=$attempt; checking the iPhone again",
                     )
@@ -2368,12 +2471,11 @@ class CarPlayController(
                 }
                 is ReenumerationDecision.AdoptNewNode -> {
                     val target = iphones.firstOrNull { it.deviceName == decision.deviceName } ?: return@postDelayed
-                    availabilityPollGeneration.incrementAndGet()
                     connectionDiagnostic(
                         "USB transition: target returned as ${target.deviceName} without attach " +
                             "reason=${decision.reason} count=$attempt",
                     )
-                    onIphoneAttached(target)
+                    requestIphonePermission(target)
                 }
                 ReenumerationDecision.KeepLooking -> {
                     if (delayMillis == REENUMERATION_WAIT_MILLIS) {
@@ -2390,25 +2492,41 @@ class CarPlayController(
                             "refusing blind adoption",
                     )
                     phase = Phase.IPHONE
+                    onStatus(CarPlayStatus.WaitingForIphone)
                 }
                 ReenumerationDecision.TimedOut -> {
                     connectionDiagnostic(
                         "USB transition: target still absent after ${elapsed}ms; returning to passive attach wait",
                     )
+                    reenumerationTarget = null
                     phase = Phase.IPHONE
+                    onStatus(CarPlayStatus.WaitingForIphone)
                 }
             }
         }, delayMillis)
     }
 
     private fun onIphoneAttached(device: UsbDevice) {
-        when (phase) {
-            Phase.REENUMERATION, Phase.IPHONE -> {
-                availabilityPollGeneration.incrementAndGet()
-                requestIphonePermission(device)
-            }
-            else -> Unit
+        if (closed || (phase != Phase.REENUMERATION && phase != Phase.IPHONE)) return
+        val devices = iphoneHost.discover()
+        if (devices.none { sameIphoneNode(it, device) }) return
+        val claimed = iphonePermissionTarget
+        if (claimed != null) {
+            if (devices.any { sameIphoneNode(it, claimed) }) return
+            clearIphonePermissionClaim()
         }
+        val snapshot = reenumerationTarget
+        if (snapshot != null) {
+            val decision = selectTarget(snapshot, devices)
+            // Only the delayed poll may recheck the still-present original node during a switch.
+            if (!decision.matches(device.deviceName) ||
+                (phase == Phase.REENUMERATION && decision is ReenumerationDecision.RecheckSameNode)
+            ) {
+                if (claimed != null) scheduleIphoneRediscovery()
+                return
+            }
+        }
+        requestIphonePermission(device)
     }
 
     private fun scheduleAvailabilityPoll(phase: Phase, check: () -> Unit) {

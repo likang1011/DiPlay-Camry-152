@@ -114,7 +114,7 @@ class BufferedMusicClockTrimTest {
         private val type = Class.forName("com.shilapi.xcertplay.media.AudioRenderer")
         private val renderer = type.declaredConstructors.single { !it.isSynthetic }.apply { isAccessible = true }
             .newInstance(format, false, com.shilapi.xcertplay.media.EnforcedAudioChannel.NORMAL, false, 0, 0, AudioFocusCoordinator(null, false), 0, startMs,
-                { line: String -> reports += line }, 0L, false, null, false, "usb", false, { false })
+                { line: String -> reports += line }, 0L, false, null, false, "usb", false, { false }, false)
         private val createdMs = SystemClock.uptimeMillis()
         private val packets: LinkedBlockingQueue<*>
         private val track: AudioTrack

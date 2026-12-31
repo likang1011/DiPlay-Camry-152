@@ -55,6 +55,33 @@ class UsbPermissionReceiverTest {
         assertNotNull("receiver accepts a result from any app", registeredPermission(ch341Action))
     }
 
+    @Test fun stalePermissionReplyAtReusedNodeIsIgnored() {
+        val host = IphoneUsbHost(context, usb, IphoneUsbMatcher.appleVendor())
+        val phone = device(IphoneUsbMatcher.APPLE_VENDOR_ID, 0x12a8)
+        fun reply(): Intent {
+            val pending = ReflectionHelpers.callInstanceMethod<android.app.PendingIntent>(host, "permissionPendingIntent")
+            return Intent(shadowOf(pending).savedIntent)
+                .putExtra(UsbManager.EXTRA_DEVICE, phone)
+                .putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true)
+        }
+        val old = reply()
+        val current = reply()
+        org.junit.Assert.assertNull(host.parsePermissionResult(old))
+        assertEquals(IphoneUsbHost.PermissionResult.Granted(phone), host.parsePermissionResult(current))
+    }
+
+    @Test fun unrequestedOrReplayedPermissionBroadcastIsIgnored() {
+        val host = IphoneUsbHost(context, usb, IphoneUsbMatcher.appleVendor())
+        val phone = device(IphoneUsbMatcher.APPLE_VENDOR_ID, 0x12a8)
+        org.junit.Assert.assertNull(host.parsePermissionResult(result(iphoneAction, phone, granted = true)))
+        val pending = ReflectionHelpers.callInstanceMethod<android.app.PendingIntent>(host, "permissionPendingIntent")
+        val current = Intent(shadowOf(pending).savedIntent)
+            .putExtra(UsbManager.EXTRA_DEVICE, phone)
+            .putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true)
+        assertEquals(IphoneUsbHost.PermissionResult.Granted(phone), host.parsePermissionResult(current))
+        org.junit.Assert.assertNull(host.parsePermissionResult(current))
+    }
+
     @Test fun iphoneResultFromAnotherAppIsNotDelivered() {
         val results = CopyOnWriteArrayList<IphoneUsbHost.PermissionResult>()
         IphoneUsbHost(context, usb, IphoneUsbMatcher.appleVendor()).registerPermissionReceiver { results.add(it) }
@@ -65,9 +92,14 @@ class UsbPermissionReceiverTest {
     @Test fun iphoneResultFromThisAppIsDelivered() {
         shadowOf(context as android.app.Application).grantPermissions(senderPermission)
         val results = CopyOnWriteArrayList<IphoneUsbHost.PermissionResult>()
-        IphoneUsbHost(context, usb, IphoneUsbMatcher.appleVendor()).registerPermissionReceiver { results.add(it) }
+        val host = IphoneUsbHost(context, usb, IphoneUsbMatcher.appleVendor())
+        host.registerPermissionReceiver { results.add(it) }
         val device = device(IphoneUsbMatcher.APPLE_VENDOR_ID, 0x12a8)
-        deliver(result(iphoneAction, device, granted = true))
+        val pending = ReflectionHelpers.callInstanceMethod<android.app.PendingIntent>(host, "permissionPendingIntent")
+        val reply = Intent(shadowOf(pending).savedIntent)
+            .putExtra(UsbManager.EXTRA_DEVICE, device)
+            .putExtra(UsbManager.EXTRA_PERMISSION_GRANTED, true)
+        deliver(reply)
         assertEquals(listOf<IphoneUsbHost.PermissionResult>(IphoneUsbHost.PermissionResult.Granted(device)), results)
     }
 

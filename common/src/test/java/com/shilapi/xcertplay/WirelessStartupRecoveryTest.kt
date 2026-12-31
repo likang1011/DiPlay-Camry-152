@@ -3,6 +3,8 @@ package com.shilapi.xcertplay
 import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Intent
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -58,12 +60,119 @@ class WirelessStartupRecoveryTest {
     }
     private fun budget() = ReflectionHelpers.getField<WirelessStartupRetryBudget>(activity, "startupRetryBudget")
 
+    private fun genericBudget() = ReflectionHelpers.getField<GenericReconnectBudget>(activity, "genericReconnectBudget")
+
+    @Test fun menuLossCannotStartThirteenthAutomaticAttempt() {
+        repeat(GenericReconnectBudget.MAX_ATTEMPTS) { genericBudget().recordAttempt() }
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "resumeMenuRecovery",
+            from(Runnable::class.java, null))
+        assertTrue(ReflectionHelpers.getField(activity, "startupRetryStopped"))
+        assertFalse(ReflectionHelpers.getField(activity, "reconnectScheduled"))
+        assertEquals(View.VISIBLE, retry.visibility)
+    }
+
+    private fun deferScheduledRetryInMenu(): Runnable {
+        report(status = CarPlayStatus.Failed("USB control interrupted"))
+        val retry = ReflectionHelpers.getField<Runnable>(activity, "pendingReconnect")
+        ReflectionHelpers.getField<Handler>(activity, "mainHandler").removeCallbacks(retry)
+        ReflectionHelpers.setField(activity, "menuOpen", true)
+        retry.run()
+        return ReflectionHelpers.getField(activity, "deferredMenuRetry")
+    }
+
+    private fun closeMenuAndResumeDeferredRetry(deferred: Runnable) {
+        ReflectionHelpers.setField(activity, "menuOpen", false)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "resumeMenuRecovery", from(Runnable::class.java, deferred))
+    }
+
+    private fun setDisplaySizeForRestart() {
+        val type = activity.javaClass.declaredClasses.single { it.simpleName == "DisplaySize" }
+        val constructor = type.getDeclaredConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        constructor.isAccessible = true
+        ReflectionHelpers.setField(activity, "activeDisplaySize", constructor.newInstance(1280, 720))
+        val executor = org.mockito.Mockito.mock(java.util.concurrent.ExecutorService::class.java)
+        ReflectionHelpers.setField(activity, "teardownExecutor", executor)
+    }
+
+    @Test fun recoveredControlIsNotRestartedWhenTheMenuCloses() {
+        val deferred = deferScheduledRetryInMenu()
+        report(status = CarPlayStatus.RunningControl)
+        setDisplaySizeForRestart()
+        closeMenuAndResumeDeferredRetry(deferred)
+        assertEquals(0, ReflectionHelpers.getField<Int>(activity, "restartGeneration"))
+        assertEquals(1, genericBudget().attempts)
+    }
+
+    @Test fun deferredRetryStillRunsWithoutAnotherChargeIfControlDropsAfterRecovering() {
+        val deferred = deferScheduledRetryInMenu()
+        report(status = CarPlayStatus.RunningControl)
+        report(status = CarPlayStatus.Failed("USB control lost again"))
+        setDisplaySizeForRestart()
+        closeMenuAndResumeDeferredRetry(deferred)
+        assertEquals(1, ReflectionHelpers.getField<Int>(activity, "restartGeneration"))
+        assertEquals(1, genericBudget().attempts)
+        assertFalse(ReflectionHelpers.getField(activity, "reconnectScheduled"))
+    }
+
+    @Test fun usbAttachmentAfterWiredBudgetExhaustionRestartsStoppedController() {
+        ReflectionHelpers.setField(activity, "wirelessEnabled", false)
+        ReflectionHelpers.setField(
+            activity,
+            "controller",
+            org.mockito.Mockito.mock(com.shilapi.xcertplay.orchestration.CarPlayController::class.java),
+        )
+        setDisplaySizeForRestart()
+        repeat(GenericReconnectBudget.MAX_ATTEMPTS) { genericBudget().recordAttempt() }
+        report(status = CarPlayStatus.Failed("USB control interrupted"))
+        assertTrue(ReflectionHelpers.getField(activity, "startupRetryStopped"))
+        assertEquals(View.VISIBLE, retry.visibility)
+
+        val phone = ReflectionHelpers.newInstance(UsbDevice::class.java).apply {
+            ReflectionHelpers.setField(this, "mVendorId", 0x05ac)
+        }
+        val attach = Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, phone)
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "onNewIntent", from(Intent::class.java, attach))
+
+        assertEquals(0, genericBudget().attempts)
+        assertFalse(ReflectionHelpers.getField(activity, "startupRetryStopped"))
+        assertEquals(View.GONE, retry.visibility)
+        assertEquals(1, ReflectionHelpers.getField<Int>(activity, "restartGeneration"))
+    }
+
+    @Test fun nonOwnerCanResumeAdoptionWithoutTakingOwnership() {
+        val owner = Any()
+        ReflectionHelpers.setField(CarPlayBackgroundSession, "owner", owner)
+        ReflectionHelpers.setField(CarPlayBackgroundSession, "stopping", true)
+        try {
+            fun start() = ReflectionHelpers.callInstanceMethod<Unit>(activity, "maybeStartCarPlay")
+            val adoption = ReflectionHelpers.getField<BackgroundAdoptionRetryBudget>(activity, "backgroundAdoptionBudget")
+            start()
+            repeat(5) { start() }
+            assertEquals(1, adoption.retries)
+            val pending = ReflectionHelpers.getField<Runnable>(activity, "pendingAdoptRetry")
+            repeat(BackgroundAdoptionRetryBudget.MAX_RETRIES - 1) { adoption.canRetry(1L) }
+            ReflectionHelpers.getField<Handler>(activity, "mainHandler").removeCallbacks(pending)
+            pending.run()
+            start()
+            assertEquals(View.VISIBLE, retry.visibility)
+            assertTrue(adoption.exhausted)
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "retryStartup")
+            assertTrue(CarPlayBackgroundSession.isOwner(owner))
+            assertFalse(adoption.exhausted)
+            assertEquals(1, adoption.retries)
+            assertEquals(View.GONE, retry.visibility)
+        } finally {
+            ReflectionHelpers.setField(CarPlayBackgroundSession, "stopping", false)
+        }
+    }
+
     @Test fun duplicateFailureAndCleanupErrorScheduleOnlyOneRetry() {
         report()
         report()
         report(status = CarPlayStatus.Failed("Bluetooth socket closed"))
         assertEquals(1, budget().retries)
-        assertEquals(1, ReflectionHelpers.getField<Int>(activity, "reconnectAttempts"))
+        assertEquals(0, genericBudget().attempts)
+        assertTrue(ReflectionHelpers.getField(activity, "reconnectScheduled"))
     }
 
     @Test fun exhaustedBudgetStopsAutomaticRecoveryAndExposesRetry() {
@@ -154,7 +263,7 @@ class WirelessStartupRecoveryTest {
     // The back-off had reached 30 s on a Galaxy Note20: Bluetooth on, then half a minute of
     // "Connecting to your iPhone…" before the next attempt.
     @Test fun bluetoothTurningOnRunsTheRetryThatWaitsForIt() {
-        ReflectionHelpers.setField(activity, "reconnectAttempts", 4)
+        repeat(4) { genericBudget().recordAttempt() }
         report(status = CarPlayStatus.Failed(BluetoothRadioCheck.RADIO_OFF))
         val pending = ReflectionHelpers.getField<Runnable>(activity, "pendingReconnect")
         val handler = ReflectionHelpers.getField<Handler>(activity, "mainHandler")

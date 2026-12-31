@@ -158,6 +158,10 @@ class Iap2WiredControlClient(
                             total >= WiredStartAgain.MAX_TOTAL_SENDS
                         ) {
                             onProgress("iap2 0x4301 ignored: maximum CarPlay StartSession sends reached")
+                        } else if (previous != null &&
+                            nanoTime() - previous.lastSentAtNanos < WiredStartAgain.QUIET_MILLIS * 1_000_000L
+                        ) {
+                            onProgress("iap2 0x4301 ignored: duplicate availability during quiet period")
                         } else {
                             send(carPlayStartSession(endpoint), deadlineNanos)
                             val now = nanoTime()

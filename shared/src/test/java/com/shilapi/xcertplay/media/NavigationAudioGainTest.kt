@@ -91,7 +91,7 @@ class NavigationAudioGainTest {
                 val renderer = constructor.newInstance(
                     AudioFormat(AudioCodecKind.LPCM, 48_000, 1, 96, "media"),
                     false, EnforcedAudioChannel.NORMAL, false, 0, 0, AudioFocusCoordinator(null, false, false), 0, 300,
-                    { _: String -> }, 0L, false, null, false, "usb", false, { false })
+                    { _: String -> }, 0L, false, null, false, "usb", false, { false }, false)
                 val track = track().also(tracks::add)
                 type.getDeclaredField("mappedChannel").apply { isAccessible = true }.set(renderer, channel)
                 type.getDeclaredField("track").apply { isAccessible = true }.set(renderer, track)

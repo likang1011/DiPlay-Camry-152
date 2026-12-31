@@ -14,7 +14,11 @@ class BackgroundAdoptionRetryBudgetTest {
         assertEquals(2, budget.retries)
         assertFalse(budget.canRetry(31_000L))
 
+        assertTrue(budget.exhausted)
+        assertFalse(budget.canRetry(32_000L))
+        assertEquals(2, budget.retries)
         budget.reset()
+        assertFalse(budget.exhausted)
         assertEquals(0, budget.retries)
         repeat(60) { index ->
             assertTrue(budget.canRetry(100_000L + index * 100L))

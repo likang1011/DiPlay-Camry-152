@@ -11,6 +11,20 @@ class ReenumeratedIphoneSelectionTest {
         startedAtMillis = 10_000L,
     )
 
+    @Test fun conflictingSerialCannotWinByReusedNodeOrUniqueNewName() {
+        for (node in listOf(snapshot.targetDeviceName, "/new")) {
+            val other = listOf(ReenumerationCandidate(node, "SERIAL-B"))
+            assertEquals(ReenumerationDecision.KeepLooking, ReenumeratedIphoneSelection.select(snapshot, other, 1))
+            assertEquals(ReenumerationDecision.TimedOut, ReenumeratedIphoneSelection.select(snapshot, other, 30_000))
+        }
+    }
+
+    @Test fun unreadableSerialStillAllowsSingleNewNode() {
+        val device = ReenumerationCandidate("/new", null)
+        assertEquals(ReenumerationDecision.AdoptNewNode("/new", "unique-newcomer"),
+            ReenumeratedIphoneSelection.select(snapshot, listOf(device), 1))
+    }
+
     @Test fun matchesBySerialAcrossNewNode() {
         val decision = ReenumeratedIphoneSelection.select(
             snapshot = snapshot,

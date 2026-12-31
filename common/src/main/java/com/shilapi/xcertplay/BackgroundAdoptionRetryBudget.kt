@@ -12,15 +12,23 @@ internal class BackgroundAdoptionRetryBudget(
     var retries: Int = 0
         private set
 
+    var exhausted = false
+        private set
+
     fun canRetry(nowElapsedMillis: Long): Boolean {
+        if (exhausted) return false
         val started = startedAtElapsedMillis ?: nowElapsedMillis.also { startedAtElapsedMillis = it }
-        if (nowElapsedMillis - started >= timeoutMillis || retries >= maxRetries) return false
+        if (nowElapsedMillis - started >= timeoutMillis || retries >= maxRetries) {
+            exhausted = true
+            return false
+        }
         retries += 1
         return true
     }
 
     fun reset() {
         startedAtElapsedMillis = null
+        exhausted = false
         retries = 0
     }
 

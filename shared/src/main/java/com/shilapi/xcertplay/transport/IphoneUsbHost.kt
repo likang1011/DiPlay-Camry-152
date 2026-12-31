@@ -71,6 +71,7 @@ class IphoneUsbHost(
     private val onDiagnostic: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
+    private var permissionRequestId: String? = null
 
     sealed class PermissionRequest {
         data class AlreadyGranted(val device: UsbDevice) : PermissionRequest()
@@ -116,6 +117,7 @@ class IphoneUsbHost(
     @Throws(IphoneUsbException::class)
     fun requestPermission(device: UsbDevice, allowAdbFallback: Boolean = true): PermissionRequest {
         requireConfiguredDevice(device)
+        permissionRequestId = null
         if (usbManager.hasPermission(device)) return PermissionRequest.AlreadyGranted(device)
 
         val ui = UsbPermissionActivityProbe.inspect(appContext)
@@ -136,9 +138,11 @@ class IphoneUsbHost(
 
     /** Returns null for unrelated broadcasts, malformed results, or non-configured devices. */
     fun parsePermissionResult(intent: Intent): PermissionResult? {
-        if (intent.action != permissionAction) return null
+        val expectedId = permissionRequestId ?: return null
+        if (intent.action != permissionAction || intent.getStringExtra(REQUEST_ID) != expectedId) return null
         val device = intent.usbDevice() ?: return null
         if (!matcher.matches(device.vendorId, device.productId)) return null
+        permissionRequestId = null
         return if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
             PermissionResult.Granted(device)
         } else {
@@ -384,12 +388,16 @@ class IphoneUsbHost(
     }
 
     private fun permissionPendingIntent(): PendingIntent {
-        val intent = Intent(permissionAction).setPackage(appContext.packageName)
+        // A reused USB node can receive a late reply from the previous dialog. Do not update
+        // the extras of that PendingIntent in place or its reply would inherit the new ID.
+        val id = java.util.UUID.randomUUID().toString()
+        permissionRequestId = id
+        val intent = Intent(permissionAction).setPackage(appContext.packageName).putExtra(REQUEST_ID, id)
         return PendingIntent.getBroadcast(
             appContext,
-            0,
+            System.identityHashCode(this),
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
@@ -428,6 +436,8 @@ class IphoneUsbHost(
     }
 
     companion object {
+        private const val REQUEST_ID = "iphone.permission.requestId"
+
         internal fun isHub(deviceClass: Int, interfaceClasses: List<Int>): Boolean =
             deviceClass == UsbConstants.USB_CLASS_HUB ||
                 interfaceClasses.isNotEmpty() && interfaceClasses.all { it == UsbConstants.USB_CLASS_HUB }

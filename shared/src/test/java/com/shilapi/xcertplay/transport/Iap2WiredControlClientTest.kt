@@ -44,6 +44,7 @@ class Iap2WiredControlClientTest {
 
     @Test fun repeatedCarPlayAvailabilityIsCappedAtMaximumAvailabilityReplies() {
         val cap = Iap2WiredControlClient.MAX_CARPLAY_START_SESSION_SENDS
+        var now = 0L
         val flood = cap * 4
         val traces = mutableListOf<String>()
         val progress = mutableListOf<String>()
@@ -54,6 +55,7 @@ class Iap2WiredControlClientTest {
             availableCurrentMilliAmps = 1500,
             timeoutMillis = 500L,
             onProgress = { progress += it },
+            nanoTime = { now.also { now += 2_000_000_000L } },
         )
         assertEquals(cap, traces.count { it.startsWith("IAP2 TX [test] 0x4301") })
         assertEquals(cap, result.carPlayStartSessionsSent)
@@ -65,6 +67,7 @@ class Iap2WiredControlClientTest {
 
     @Test fun availabilityFloodPlusOpenLinkRetryRespectsTotalHardCapOfFour() {
         val cap = Iap2WiredControlClient.MAX_CARPLAY_START_SESSION_SENDS
+        var now = 0L
         val flood = cap * 4
         val traces = mutableListOf<String>()
         val progress = mutableListOf<String>()
@@ -75,11 +78,25 @@ class Iap2WiredControlClientTest {
             availableCurrentMilliAmps = 1500,
             timeoutMillis = 500L,
             onProgress = { progress += it },
+            nanoTime = { now.also { now += 2_000_000_000L } },
             startSessionAgain = { Iap2WiredControlClient.StartAgain.SEND_OPEN_LINK },
         )
         assertEquals(1, progress.count { it == Iap2WiredControlClient.START_SESSION_AGAIN_PROGRESS })
         assertEquals(WiredStartAgain.MAX_TOTAL_SENDS, traces.count { it.startsWith("IAP2 TX [test] 0x4301") })
         assertEquals(WiredStartAgain.MAX_TOTAL_SENDS, result.carPlayStartSessionsSent)
+    }
+
+    @Test fun burstDoesNotSpendReplySlotsBeforeTwoSeconds() {
+        val session = Iap2ControlClientTestHarness.scriptedSession(4) { }
+        var now = 0L
+        var received = 0
+        val times = listOf(0L, 1L, 1_999_999_999L, 2_000_000_000L)
+        val result = Iap2WiredControlClient(session, Iap2ControlClientTestHarness.fakeMfi()).run(
+            identification = identification(), endpoint = endpoint(), availableCurrentMilliAmps = 1500,
+            timeoutMillis = 500L, nanoTime = { now },
+            onProgress = { if (it.startsWith("iap2 rx=0x4300")) now = times[received++] },
+        )
+        assertEquals(2, result.carPlayStartSessionsSent)
     }
 
     private fun identification(): Iap2IdentificationConfig = Iap2IdentificationConfig(

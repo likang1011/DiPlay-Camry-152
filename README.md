@@ -72,10 +72,10 @@
   - **仪表歌名单调时钟主动单槽重试（`CeamInstrumentMediaSink`）**：改用 `SystemClock.elapsedRealtime()` 单调时钟（免疫 `0x4E0B` 离线校时回拨），瞬时失败按指数退避（`2s..60s`，单曲最多 6 次）**主动调度重试**（无需等待下一次切歌），切歌立即取消旧任务，仅 `ClassNotFoundException`/`NoSuchMethodException` 永久停止；有线音频默认缓冲保持 `300 ms` 不变。
   - **Root Helper 启动加速与兼容回退（`PioneerRootSession`）**：`app_process` 默认优先带 `-Xnodex2oat` 避免 APK 更新后卡在长时间编译；仅在 `$token.err` 明确报不支持该选项时执行单次兼容回退，并输出 `skipDex2OatAttempted`、`usedDex2OatFallback`、`lastBootstrapDurationMs` 诊断。
 - **有线全链路闭环与生命周期稳定性（B5）**：
-  - **USB 无 `ATTACH` 重枚举目标保护（`ReenumeratedIphoneSelection`）**：切换前采集节点名、可选序列号与其他已存在设备快照；优先序列号与原节点，排除预存其他设备后仅在唯一新增 iPhone 时接管，多台新增不明设备时拒绝盲选；空轮询上限 `30 s`，超时退回被动等待，并与广播共享 `availabilityPollGeneration` 原子去重。
-  - **有线 `0x4301` 统一发送预算与双阶段重发（`WiredStartAgain` / `Iap2WiredControlClient`）**：统一跟踪 `firstSentAtNanos`、`lastSentAtNanos`、`availabilityReplies`（上限 `3`）、`closedLinkRetrySent`、`openLinkRetrySent` 与 `totalSent`（全局硬上限 `4`）；闭链 `18 s` 补偿仅在未收到重复 `0x4300` 时发送且不重置 `WiredStartWatchdog`（确保死锁闭链 `45 s` 准时超时），开链重发在 `totalSent > 1` 时强制 `10 s` 冷却观察期，`tcpAccepted`/TCP `SYN`/会话激活立即终止。
+  - **USB 无 `ATTACH` 重枚举目标保护（`ReenumeratedIphoneSelection`）**：切换前采集节点名、可选序列号与其他已存在设备快照；优先序列号与原节点，明确冲突的 USB 序列号不降级匹配，排除预存其他设备后仅在唯一新增 iPhone 时接管，多台新增不明设备时拒绝盲选；空轮询上限 `30 s`，超时退回被动等待并清空旧目标快照，广播和轮询共用身份快照及一次性权限认领，派发与授权时复核目标（权限广播校验单次非空请求标识）。切换中的旧节点由轮询到期后复查，失效认领可在同一次新设备广播内替换。
+  - **有线 `0x4301` 统一发送预算与双阶段重发（`WiredStartAgain` / `Iap2WiredControlClient`）**：统一跟踪 `firstSentAtNanos`、`lastSentAtNanos`、`availabilityReplies`（上限 `3`）、`closedLinkRetrySent`、`openLinkRetrySent` 与 `totalSent`（全局硬上限 `4`，有线重复被动应答距上次成功发送至少 2 秒）；闭链 `18 s` 补偿仅在未收到重复 `0x4300` 时发送且不重置 `WiredStartWatchdog`（确保死锁闭链 `45 s` 准时超时），开链重发在 `totalSent > 1` 时强制 `10 s` 冷却观察期，`tcpAccepted`/TCP `SYN`/会话激活立即终止。
   - **有线旧控制器跨 Activity 关闭保护（`WiredTeardownGuard`）**：保留未完成退出的有线控制器并阻断新旧抢占，`restart` 关闭等待窗口 `20 s`（`shutdown` 保持 `4 s`），`closeSetupStep` 异常隔离并保留既有 `Ipv6NcmBridge` 用户态 NDP，补齐 11 语言 `wired_teardown_pending` 提示。
-  - **后台接管与普通异常重连预算（`BackgroundAdoptionRetryBudget` / `GenericReconnectBudget`）**：后台会话接管改为单任务 + 代次 + `30 s` 截止窗口；普通异常重连独立计数（上限 `12` 次，仅稳定运行 `60 s` 后清零，与无线启动预算隔离；手动重试、重插 USB、切换连接模式或目标手机/MFi 时重置）。
+  - **后台接管与普通异常重连预算（`BackgroundAdoptionRetryBudget` / `GenericReconnectBudget`）**：未持有会话时重试走接管或首次启动，菜单延期恢复不重复计费，执行前复核连接是否已经自行恢复。后台会话接管改为单任务 + 代次 + `30 s` 截止窗口；普通异常重连独立计数（上限 `12` 次，仅稳定运行 `60 s` 后清零，与无线启动预算隔离；手动重试、重插 USB 自动触发恢复、切换连接模式或目标手机/MFi 时重置）。
 
 ### 4. 无线蓝牙串口稳定性与离线车机校时
 - **无线蓝牙串口增强（`shared/src/p1Wireless/`）**：多配对手机 `0x80` Apple 串口位清理（`PioneerAppleSerialProfilePolicy`）、HFP/A2DP 稳定窗口等待（`PioneerBluetoothReadiness.awaitStable`）、`index0` 异常占用释放（`PioneerSerialConnection` / `PioneerCallbackRepair`），全程受 `CamryAdaptation` 门禁保护。

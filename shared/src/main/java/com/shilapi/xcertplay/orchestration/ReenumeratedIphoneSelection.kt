@@ -63,12 +63,14 @@ internal object ReenumeratedIphoneSelection {
         }
 
         // 2. Original USB node is still listed (unanswered transition or same-node recovery).
-        if (current.any { it.deviceName == snapshot.targetDeviceName }) {
+        // A known serial mismatch cannot be overridden by a reused node or a sole newcomer.
+        val eligible = current.filter { serial == null || it.serial.isNullOrBlank() || it.serial == serial }
+        if (eligible.any { it.deviceName == snapshot.targetDeviceName }) {
             return ReenumerationDecision.RecheckSameNode(snapshot.targetDeviceName)
         }
 
         // 3. Exclude devices that were already on the bus before the transition began.
-        val newcomers = current.filter { it.deviceName !in snapshot.otherDeviceNamesBefore }
+        val newcomers = eligible.filter { it.deviceName !in snapshot.otherDeviceNamesBefore }
         return when {
             newcomers.size == 1 -> ReenumerationDecision.AdoptNewNode(newcomers.single().deviceName, "unique-newcomer")
             newcomers.size > 1 -> ReenumerationDecision.Ambiguous(newcomers.map { it.deviceName })

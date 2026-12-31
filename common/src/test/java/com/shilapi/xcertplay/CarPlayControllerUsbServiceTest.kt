@@ -204,13 +204,21 @@ class CarPlayControllerUsbServiceTest {
         val logs = mutableListOf<String>()
         val controller = waitingForReenumeration(context, logs)
 
-        ReflectionHelpers.callInstanceMethod<Unit>(controller, "watchReenumeration",
-            ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, iphone))
+        val snapshot = ReflectionHelpers.callInstanceMethod<Any>(
+            controller,
+            "captureReenumerationSnapshot",
+            ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, iphone),
+        )
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            controller,
+            "watchReenumeration",
+            ReflectionHelpers.ClassParameter.from(snapshot.javaClass, snapshot),
+        )
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(CarPlayController.REENUMERATION_WAIT_MILLIS - 100))
         assertTrue(logs.none { it.contains("USB transition unanswered") || it.contains("permission already granted") })
 
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
-        assertTrue(logs.any { it.contains("USB transition unanswered after 10000ms count=1; checking the iPhone again") })
+        assertTrue(logs.any { it.contains("USB transition unanswered") && it.contains("count=1; checking the iPhone again") })
         assertTrue(logs.any { it == "wired iPhone USB permission already granted" })
     }
 
@@ -223,8 +231,16 @@ class CarPlayControllerUsbServiceTest {
         val controller = waitingForReenumeration(context, logs)
 
         // The iPhone came back on its own: its attach answered the request.
-        ReflectionHelpers.callInstanceMethod<Unit>(controller, "watchReenumeration",
-            ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, iphone))
+        val firstSnapshot = ReflectionHelpers.callInstanceMethod<Any>(
+            controller,
+            "captureReenumerationSnapshot",
+            ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, iphone),
+        )
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            controller,
+            "watchReenumeration",
+            ReflectionHelpers.ClassParameter.from(firstSnapshot.javaClass, firstSnapshot),
+        )
         ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicInteger>(controller, "availabilityPollGeneration")
             .incrementAndGet()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
@@ -232,10 +248,163 @@ class CarPlayControllerUsbServiceTest {
 
         // The iPhone is off the bus while it re-enumerates: its attach will end the wait.
         shadowOf(usb).removeUsbDevice(iphone)
-        ReflectionHelpers.callInstanceMethod<Unit>(controller, "watchReenumeration",
-            ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, iphone))
+        val absentSnapshot = ReflectionHelpers.callInstanceMethod<Any>(
+            controller,
+            "captureReenumerationSnapshot",
+            ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, iphone),
+        )
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            controller,
+            "watchReenumeration",
+            ReflectionHelpers.ClassParameter.from(absentSnapshot.javaClass, absentSnapshot),
+        )
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
         assertTrue(logs.none { it.contains("USB transition unanswered") })
+    }
+
+    private fun watchUsbTarget(controller: CarPlayController, device: UsbDevice) {
+        val snapshot = ReflectionHelpers.callInstanceMethod<Any>(
+            controller, "captureReenumerationSnapshot", ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, device),
+        )
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            controller, "watchReenumeration", ReflectionHelpers.ClassParameter.from(snapshot.javaClass, snapshot),
+        )
+    }
+
+    private fun attachIphone(controller: CarPlayController, device: UsbDevice) {
+        ReflectionHelpers.callInstanceMethod<Unit>(
+            controller, "onIphoneAttached", ReflectionHelpers.ClassParameter.from(UsbDevice::class.java, device),
+        )
+    }
+
+    @Test fun pollClaimWinsOverAttachAlreadyQueuedBeforePermissionDispatch() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val iphone = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004")
+        usb.addOrUpdateUsbDevice(iphone, false)
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, iphone)
+        val delay = CarPlayController.REENUMERATION_WAIT_MILLIS
+        android.os.Handler(Looper.getMainLooper()).postDelayed({ attachIphone(controller, iphone) }, delay)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(delay + 1))
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+    }
+
+    @Test fun attachRejectsPreexistingPhoneAndCancelsLaterPollAfterClaim() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val original = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004")
+        val other = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/005")
+        val returned = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/006")
+        usb.addOrUpdateUsbDevice(other, false)
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, original)
+        attachIphone(controller, other)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idle()
+        assertFalse(statuses.contains(CarPlayStatus.RequestingIphonePermission))
+        usb.addOrUpdateUsbDevice(returned, false)
+        repeat(2) { attachIphone(controller, returned) }
+        looper.idleFor(Duration.ofSeconds(11))
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+    }
+
+    @Test fun originalNodeAttachWaitsForTheScheduledRecheck() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val original = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004")
+        usb.addOrUpdateUsbDevice(original, false)
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, original)
+        attachIphone(controller, original)
+        val looper = shadowOf(Looper.getMainLooper())
+        val wait = CarPlayController.REENUMERATION_WAIT_MILLIS
+        looper.idleFor(Duration.ofMillis(wait - 1))
+        assertFalse(statuses.contains(CarPlayStatus.RequestingIphonePermission))
+        looper.idleFor(Duration.ofMillis(2))
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+    }
+
+    @Test fun losingAnEarlyClaimDoesNotAccelerateTheOriginalNodeRecheck() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val original = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004")
+        val returned = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/005")
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, original)
+        usb.addOrUpdateUsbDevice(returned, false)
+        attachIphone(controller, returned)
+        usb.removeUsbDevice(returned)
+        usb.addOrUpdateUsbDevice(original, false)
+        val looper = shadowOf(Looper.getMainLooper())
+        val wait = CarPlayController.REENUMERATION_WAIT_MILLIS
+        looper.idleFor(Duration.ofMillis(wait - 1))
+        assertFalse(statuses.contains(CarPlayStatus.RequestingIphonePermission))
+        looper.idleFor(Duration.ofMillis(2))
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+    }
+
+    @Test fun oneAttachReplacesAnUnpluggedClaimAfterReenumerationTimesOut() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val original = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004")
+        val first = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/005")
+        val replacement = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/006")
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, original)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofSeconds(31))
+        assertEquals("IPHONE", ReflectionHelpers.getField<Enum<*>>(controller, "phase").name)
+        usb.addOrUpdateUsbDevice(first, false)
+        attachIphone(controller, first)
+        looper.idle()
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+
+        usb.removeUsbDevice(first)
+        usb.addOrUpdateUsbDevice(replacement, false)
+        attachIphone(controller, replacement)
+        looper.idle()
+        assertEquals(2, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+    }
+
+    @Test fun differentSerialIphoneCanAttachAfterReenumerationTimesOut() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val original = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004").apply {
+            ReflectionHelpers.setField(this, "mSerialNumber", "SERIAL-A")
+        }
+        val otherPhone = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/005").apply {
+            ReflectionHelpers.setField(this, "mSerialNumber", "SERIAL-B")
+        }
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, original)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idleFor(Duration.ofSeconds(31))
+        assertEquals("IPHONE", ReflectionHelpers.getField<Enum<*>>(controller, "phase").name)
+        assertEquals(CarPlayStatus.WaitingForIphone, statuses.last())
+
+        usb.addOrUpdateUsbDevice(otherPhone, false)
+        attachIphone(controller, otherPhone)
+        looper.idle()
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
+    }
+
+    @Test fun unplugBeforeDispatchDiscardsClaimAndResumesBoundedDiscovery() {
+        val context = UsbContext(true)
+        val usb = shadowOf(context.getSystemService(UsbManager::class.java))
+        val iphone = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/004")
+        val original = usbDevice(0x05ac, 0x12a8, "/dev/bus/usb/001/009")
+        val controller = waitingForReenumeration(context, mutableListOf())
+        watchUsbTarget(controller, original)
+        usb.addOrUpdateUsbDevice(iphone, false)
+        attachIphone(controller, iphone)
+        usb.removeUsbDevice(iphone)
+        val looper = shadowOf(Looper.getMainLooper())
+        looper.idle()
+        assertFalse(statuses.contains(CarPlayStatus.RequestingIphonePermission))
+        usb.addOrUpdateUsbDevice(iphone, false)
+        looper.idleFor(Duration.ofSeconds(3))
+        assertEquals(1, statuses.count { it == CarPlayStatus.RequestingIphonePermission })
     }
 
     private fun waitingForReenumeration(context: Context, logs: MutableList<String>): CarPlayController {

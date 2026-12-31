@@ -33,6 +33,31 @@ class ScreenCodecTest {
         assertArrayEquals(original, payload)
     }
 
+    @Test
+    fun overflowingLengthPrefixesLeavePayloadUntouched() {
+        val malformed = listOf(
+            byteArrayOf(0x7F, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0, 0, 0, 1),
+            byteArrayOf(0x80.toByte(), 0, 0, 0, 0, 0, 0, 1),
+            byteArrayOf(0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0, 0, 0, 1),
+        )
+        for (payload in malformed) {
+            val original = payload.copyOf()
+            assertSame(payload, ScreenCodec.lengthPrefixedToAnnexB(payload))
+            assertArrayEquals(original, payload)
+        }
+    }
+
+    @Test
+    fun nalLengthExactlyFillsRemainingBytes() {
+        val nal = byteArrayOf(0x41, 0x02, 0x03, 0x04)
+        val payload = byteArrayOf(0, 0, 0, nal.size.toByte()) + nal
+
+        val converted = ScreenCodec.lengthPrefixedToAnnexB(payload)
+
+        assertSame(payload, converted)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1) + nal, converted)
+    }
+
     @Test fun readsTheFrameTimeFromTheScreenHeader() {
         val header = ByteArray(128)
         // NTP 32.32 little-endian at byte 8: 3 s + 0x40000000/2^32 s = 3.25 s.

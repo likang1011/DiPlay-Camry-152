@@ -51,7 +51,7 @@
 - **显隐门控（`shouldShowDspControls`）**：默认保持首页与设置简洁，仅在用户开启「车机蓝牙出声」后解锁显示首页 DSP 切换胶囊、侧边栏快捷切换、iOS 快捷指令指引与音频链路状态。
 - **Siri 按键旁路提示**：DSP 旁路模式下按方向盘语音键会弹出引导横幅（`dsp_voice_key_bypass_hint`），Activity 销毁时自动清理定时回调。
 
-### 3. 本仓库深度优化（B2 / B3 / B4：视频预算、双导航仲裁、静默启动、保电与稳定性）
+### 3. 本仓库深度优化（B2 / B3 / B4 / B5：视频预算、双导航仲裁、静默启动、保电与连接稳定性）
 - **视频收流与解码队列边界控制**：
   - 新增 `ScreenInbox` 将读取中、排队及解密中的消息纳入统一内存预算，正常 EOF 保序排空，主动取消立即唤醒等待方，并拦截负数包长。
   - `VideoDecodeQueue` 维持 60 帧 / 8 MiB 上限，上溢时主动请求重同步，防止弱 CPU 车机内存膨胀与延迟累积。
@@ -71,6 +71,11 @@
   - **Freescale VPU `disreorder=1` 会话级真实回退（`FreescaleNoReorderSessionPolicy`）**：在 `shared` 层按 `VideoDecoder` 会话实例独立维护回退状态（不反向依赖 `:pioneer-adapter`），同时匹配解析后的实际硬件解码器名；`configure()`/`start()` 抛 `IllegalStateException` 时单次无 `disreorder` 重试，运行期排除 Surface 切换/退役误杀，下次新会话恢复尝试。
   - **仪表歌名单调时钟主动单槽重试（`CeamInstrumentMediaSink`）**：改用 `SystemClock.elapsedRealtime()` 单调时钟（免疫 `0x4E0B` 离线校时回拨），瞬时失败按指数退避（`2s..60s`，单曲最多 6 次）**主动调度重试**（无需等待下一次切歌），切歌立即取消旧任务，仅 `ClassNotFoundException`/`NoSuchMethodException` 永久停止；有线音频默认缓冲保持 `300 ms` 不变。
   - **Root Helper 启动加速与兼容回退（`PioneerRootSession`）**：`app_process` 默认优先带 `-Xnodex2oat` 避免 APK 更新后卡在长时间编译；仅在 `$token.err` 明确报不支持该选项时执行单次兼容回退，并输出 `skipDex2OatAttempted`、`usedDex2OatFallback`、`lastBootstrapDurationMs` 诊断。
+- **有线全链路闭环与生命周期稳定性（B5）**：
+  - **USB 无 `ATTACH` 重枚举目标保护（`ReenumeratedIphoneSelection`）**：切换前采集节点名、可选序列号与其他已存在设备快照；优先序列号与原节点，明确冲突的 USB 序列号不降级匹配，排除预存其他设备后仅在唯一新增 iPhone 时接管，多台新增不明设备时拒绝盲选；空轮询上限 `30 s`，超时退回被动等待并清空旧目标快照，广播和轮询共用身份快照及一次性权限认领，派发与授权时复核目标（权限广播校验单次非空请求标识）。切换中的旧节点由轮询到期后复查，失效认领可在同一次新设备广播内替换。
+  - **有线 `0x4301` 统一发送预算与双阶段重发（`WiredStartAgain` / `Iap2WiredControlClient`）**：统一跟踪 `firstSentAtNanos`、`lastSentAtNanos`、`availabilityReplies`（上限 `3`）、`closedLinkRetrySent`、`openLinkRetrySent` 与 `totalSent`（全局硬上限 `4`，有线重复被动应答距上次成功发送至少 2 秒）；闭链 `18 s` 补偿仅在未收到重复 `0x4300` 时发送且不重置 `WiredStartWatchdog`（确保死锁闭链 `45 s` 准时超时），开链重发在 `totalSent > 1` 时强制 `10 s` 冷却观察期，`tcpAccepted`/TCP `SYN`/会话激活立即终止。
+  - **有线旧控制器跨 Activity 关闭保护（`WiredTeardownGuard`）**：保留未完成退出的有线控制器并阻断新旧抢占，`restart` 关闭等待窗口 `20 s`（`shutdown` 保持 `4 s`），`closeSetupStep` 异常隔离并保留既有 `Ipv6NcmBridge` 用户态 NDP，补齐 11 语言 `wired_teardown_pending` 提示。
+  - **后台接管与普通异常重连预算（`BackgroundAdoptionRetryBudget` / `GenericReconnectBudget`）**：未持有会话时重试走接管或首次启动，菜单延期恢复不重复计费，执行前复核连接是否已经自行恢复。后台会话接管改为单任务 + 代次 + `30 s` 截止窗口；普通异常重连独立计数（上限 `12` 次，仅稳定运行 `60 s` 后清零，与无线启动预算隔离；手动重试、重插 USB 自动触发恢复、切换连接模式或目标手机/MFi 时重置）。
 
 ### 4. 无线蓝牙串口稳定性与离线车机校时
 - **无线蓝牙串口增强（`shared/src/p1Wireless/`）**：多配对手机 `0x80` Apple 串口位清理（`PioneerAppleSerialProfilePolicy`）、HFP/A2DP 稳定窗口等待（`PioneerBluetoothReadiness.awaitStable`）、`index0` 异常占用释放（`PioneerSerialConnection` / `PioneerCallbackRepair`），全程受 `CamryAdaptation` 门禁保护。
@@ -86,6 +91,14 @@
 - **`#1478`**：`Iap2LinkChannel.close()` 与 `combineFailures()` 异常循环自抑制保护（`hasCycle`）。
 - **`#1480`**：`AndroidCarPlayLocationProvider` 实时定位回调改用 `SystemClock.elapsedRealtimeNanos()` 单调时钟判定新鲜度，避免离线车机 RTC 偏差误杀 GPS。
 - **`#1479`**：`ExistingWifiManager.onLost()` 3 秒瞬断宽限期、关闭时立即中断唤醒线程，并在锁内结合 `lossRevision` 校验，不重置原宽限截止时间。
+- **B5 协议安全、无线保活与实时音频补静音**：
+  - `Iap2LinkEngine`：收到首包正常数据前对完全匹配的重复 `SYN+ACK` 重新回复 `ACK`（覆盖有线零应答、无线与序号回绕）。
+  - `Iap2FileTransferReceiver`：封面传输改为按到达数据扩容，并限制跨未完成传输累计缓冲上限。
+  - `Iap2WireCodec` + 有线 `0x4300` / 无线 `0x4e0e` 诊断解析：拒绝 CSM 字符串内嵌 NUL，异常载荷改用 `catch (Exception)` 防中断控制循环；`Iap2CsmChannel` / `Iap2LinkChannel` 控制消息队列上限提至 `1024`（保留 `1 MiB` 字节上限）。
+  - `ScreenStream` (`ScreenCodec`)：以减法判断 NAL 长度前缀防 `0x7FFFFFFF` 整数溢出越界。
+  - `Iap2Endpoint` + `Iap2FrameFormatter`：iAP2 诊断日志对 Wi-Fi 密码字段与对应 `raw-body` 脱敏（保留本地 `group(30)` 导航长度声明）。
+  - `WirelessAirPlayHandshake` (`SetupKeepAliveWatch`)：无线 `CarPlayStartSession` + TCP accept + `deviceID` SETUP 后收到 RFCOMM EOF 时保活 Wi-Fi 隧道（`5 s` 超时守卫，含 `closed` 关闭前防起线程保护）。
+  - `LostMusicFill` + `RtpSequenceGap`：仅针对无线非缓冲非 LPCM 实时音乐流启用丢包补静音（显式排除有线 LPCM/压缩流与缓冲流 `103`，以源帧字节 `pcmChannels * 2` 计算解码帧与静音写入），`AudioRenderer.close()` 补充 `queue.clear()`。
 
 ### 6. 默认配置与 Release 零开销门控
 | 配置项 | 默认值 | 说明 |

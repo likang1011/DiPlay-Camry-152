@@ -979,4 +979,5 @@
     <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
     <string name="camry_recovery_continue">Continue navigation</string>
     <string name="camry_recovery_cruise_only">Cruise only</string>
+    <string name="wired_teardown_pending">Завершение работы USB ещё выполняется. Отключите iPhone, подождите и нажмите «%1$s».</string>
 </resources>

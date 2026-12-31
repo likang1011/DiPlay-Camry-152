@@ -164,7 +164,11 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var connectionInstructionsView: TextView? = null
     private var connectionHelpView: TextView? = null
     private var wifiRecoveryButton: View? = null
-    private var reconnectAttempts = 0
+    private val genericReconnectBudget = GenericReconnectBudget()
+    private val backgroundAdoptionBudget = BackgroundAdoptionRetryBudget()
+    private var adoptionSession = -1L
+    private var pendingAdoptRetry: Runnable? = null
+    private var lastTargetPhoneAddress: String? = null
     private val siriKey = WheelSiriKey()
     private val siriKeyPresses = WheelKeyPresses()
     private val mediaKeyPresses = WheelKeyPresses()
@@ -174,6 +178,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     private val legacySiriPresses = mutableSetOf<Triple<Int, Int, Int>>()
     private val startupRetryBudget = WirelessStartupRetryBudget()
     private var startupRetryStopped = false
+    private var waitingForWiredClose = false
     private var startupRetryButton: View? = null
     private var startupFailureGeneration = -1
     private lateinit var airPlayIdentity: AirPlayIdentity
@@ -681,6 +686,7 @@ open class CarPlayHostActivity : ComponentActivity() {
     private var heldTouchY = 0f
     private val sendHeldTouch = Runnable { flushHeldTouch() }
     private var recoveryPendingAfterMenu = false
+    private var deferredMenuRetry: Runnable? = null
     private var failurePendingAfterMenu: CarPlayStatus.Failed? = null
     private val shuttingDown = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -1007,8 +1013,18 @@ open class CarPlayHostActivity : ComponentActivity() {
      */
     private fun loadConnectionSettings() {
         hideBydCallPopup = AirPlayPersistence.loadHideBydCallPopup(this)
-        wirelessEnabled = AirPlayPersistence.loadWirelessEnabled(this)
-        mfiTarget = AirPlayPersistence.loadMfiTarget(this)
+        val nextWirelessEnabled = AirPlayPersistence.loadWirelessEnabled(this)
+        val nextMfiTarget = AirPlayPersistence.loadMfiTarget(this)
+        val nextPhoneAddress = DiPlayPreferences.phoneAddress(this)
+        if (nextWirelessEnabled != wirelessEnabled ||
+            nextMfiTarget != mfiTarget ||
+            nextPhoneAddress != lastTargetPhoneAddress
+        ) {
+            genericReconnectBudget.reset()
+        }
+        wirelessEnabled = nextWirelessEnabled
+        mfiTarget = nextMfiTarget
+        lastTargetPhoneAddress = nextPhoneAddress
         mfiI2cPath = AirPlayPersistence.loadMfiI2cPath(this)
         remoteMfiServer = AirPlayPersistence.loadRemoteMfiServer(this)
         remoteMfiToken = AirPlayPersistence.loadRemoteMfiToken(this)
@@ -1194,6 +1210,9 @@ open class CarPlayHostActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (isIphoneUsbAttachment(intent)) {
+            val wasStopped = startupRetryStopped
+            genericReconnectBudget.reset()
+            startupRetryStopped = false
             if (wirelessEnabled) {
                 if (menuOpen) cancelSettingsEdits()
                 AirPlayPersistence.saveWirelessEnabled(this, false)
@@ -1204,7 +1223,10 @@ open class CarPlayHostActivity : ComponentActivity() {
                 }
                 requestStartupPrerequisites()
             } else if (controller == null) {
+                startupRetryButton?.visibility = View.GONE
                 requestStartupPrerequisites()
+            } else if (wasStopped) {
+                retryStartup()
             }
         }
     }
@@ -1909,6 +1931,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         isActivityStarted = false
         logThemeState(ThemeModeDiagnostics.Source.STOP, resources.configuration)
         mainHandler.removeCallbacks(pollConfiguration)
+        pendingAdoptRetry?.let { mainHandler.removeCallbacks(it) }
+        pendingAdoptRetry = null
         super.onStop()
         // Off screen there are no system bars to hide, so a launch waiting for focus can go now.
         onClusterLaunchTick()
@@ -2011,6 +2035,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         runCatching { unregisterReceiver(bluetoothOnReceiver) }
         mainHandler.removeCallbacks(hideTemporarySystemBars)
         mainHandler.removeCallbacks(dismissDspBannerRunnable)
+        cancelPendingAdoption()
         // Queued icon work still finishes, so a discarded icon edit is not lost.
         iconExecutor.shutdown()
         dropHeldTouch()
@@ -2131,15 +2156,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         val retry = DiPlayButton(this).apply {
             text = getString(R.string.retry_carplay_connection)
             visibility = View.GONE
-            setOnClickListener {
-                if (!CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
-                    shuttingDown.get() || menuOpen || handshakeResetInProgress) return@setOnClickListener
-                startupRetryBudget.manualRetry()
-                startupRetryStopped = false
-                reconnectAttempts = 0
-                visibility = View.GONE
-                restartCarPlay(getString(R.string.connecting_to_your_iphone))
-            }
+            setOnClickListener { retryStartup() }
             startupRetryButton = this
         }
         panel.addView(retry, LinearLayout.LayoutParams(dp(300), dp(64)).apply { bottomMargin = dp(12) })
@@ -3817,6 +3834,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         ) { target ->
             if (mfiTarget == target) return@createMfiTargetChoice
             mfiTarget = target
+            genericReconnectBudget.reset()
             updateMfiTargetFields()
             appendLog("MFI target: ${mfiTargetLabel(target)}; applies when settings close")
         }
@@ -5516,6 +5534,7 @@ open class CarPlayHostActivity : ComponentActivity() {
             navigationPromptAudioFocus = AirPlayPersistence.loadNavigationPromptAudioFocus(this),
             initializeAudioStack = audioPlan.initializeAudioStack,
             silentHold401Slot = audioPlan.silentHold401Slot,
+            wirelessTransport = wirelessEnabled,
         )
     }
 
@@ -5562,7 +5581,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     showConnectionHelp(null)
                     callPopupSessionReady = true
                     updateCallPopupGuard()
-                    reconnectAttempts = 0
+                    genericReconnectBudget.onSessionActive(android.os.SystemClock.elapsedRealtime())
                     logThemeState(ThemeModeDiagnostics.Source.SESSION_ACTIVE, resources.configuration)
                     syncAirPlayDarkMode(ThemeModeDiagnostics.Source.SESSION_ACTIVE)
                     ensureClusterPresentation()
@@ -5612,6 +5631,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     callPopupSessionReady = false
                     updateCallPopupGuard()
                     if (menuOpen) {
+                        genericReconnectBudget.onLoss(android.os.SystemClock.elapsedRealtime())
                         recoveryPendingAfterMenu = true
                         return@runOnUiThread
                     }
@@ -5631,6 +5651,7 @@ open class CarPlayHostActivity : ComponentActivity() {
                     updateCallPopupGuard()
                     startupRetryBudget.disconnected()
                     if (menuOpen) {
+                        genericReconnectBudget.onLoss(android.os.SystemClock.elapsedRealtime())
                         recoveryPendingAfterMenu = true
                         return@runOnUiThread
                     }
@@ -5686,7 +5707,10 @@ open class CarPlayHostActivity : ComponentActivity() {
             updateCallPopupGuard()
         }
         if (menuOpen) {
-            if (status is CarPlayStatus.Failed) failurePendingAfterMenu = status
+            if (status is CarPlayStatus.Failed) {
+                if (status.startupFailure == null) genericReconnectBudget.onLoss(android.os.SystemClock.elapsedRealtime())
+                failurePendingAfterMenu = status
+            }
             return@report
         }
         updateHotspotStatus(status)
@@ -5819,6 +5843,12 @@ open class CarPlayHostActivity : ComponentActivity() {
     private fun startCarPlay(size: DisplaySize) {
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress || controller != null) return
+        if (!wirelessEnabled && showPendingWiredTeardown("start")) return
+        if (waitingForWiredClose) {
+            waitingForWiredClose = false
+            startupRetryStopped = false
+            startupRetryButton?.visibility = View.GONE
+        }
         val controllerGeneration = restartGeneration
         // Settings → Connection can change the target while this screen stays open (#696).
         mfiTarget = AirPlayPersistence.loadMfiTarget(this)
@@ -6205,12 +6235,49 @@ open class CarPlayHostActivity : ComponentActivity() {
         AirPlayPersistence.saveMaximumDetectedDisplay(this, width, height)
     }
 
+    private fun retryStartup() {
+        if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
+        cancelPendingAdoption()
+        startupRetryBudget.manualRetry()
+        startupRetryStopped = false
+        genericReconnectBudget.reset()
+        startupRetryButton?.visibility = View.GONE
+        if (CarPlayBackgroundSession.isOwner(this) && controller != null) {
+            restartCarPlay(getString(R.string.connecting_to_your_iphone))
+        } else {
+            maybeStartCarPlay()
+        }
+    }
+
     private fun maybeStartCarPlay() {
         if (shuttingDown.get()) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
-            if (!adoptBackgroundSession()) mainHandler.postDelayed({ maybeStartCarPlay() }, 500)
+            val session = CarPlayBackgroundSession.revision
+            if (session != adoptionSession) {
+                cancelPendingAdoption()
+                adoptionSession = session
+            }
+            if (backgroundAdoptionBudget.exhausted) return
+            if (adoptBackgroundSession()) {
+                cancelPendingAdoption()
+                return
+            }
+            if (pendingAdoptRetry != null) return
+            if (!backgroundAdoptionBudget.canRetry(android.os.SystemClock.elapsedRealtime())) {
+                appendLog("adopt background session gave up after ${backgroundAdoptionBudget.retries} retries")
+                startupRetryButton?.visibility = View.VISIBLE
+                return
+            }
+            val generation = restartGeneration
+            val retry = Runnable {
+                pendingAdoptRetry = null
+                if (!shuttingDown.get() && generation == restartGeneration) maybeStartCarPlay()
+            }
+            pendingAdoptRetry = retry
+            mainHandler.postDelayed(retry, 500)
             return
         }
+        cancelPendingAdoption()
         if (controller == null && adoptBackgroundSession()) return
         // The video view is chosen once per activity; a changed Smooth video or Direct video output
         // setting needs a new one.
@@ -6272,7 +6339,10 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (!CarPlayBackgroundSession.isOwner(this)) return
         // Also when a retry is already pending and this loss is dropped: that retry must not skip.
         lossSinceControlRunning = true
-        if (menuOpen) recoveryPendingAfterMenu = true
+        if (menuOpen) {
+            if (startupFailure == null) genericReconnectBudget.onLoss(android.os.SystemClock.elapsedRealtime())
+            recoveryPendingAfterMenu = true
+        }
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress || startupRetryStopped) return
         if (reconnectScheduled) return
         val startupDelay = if (startupFailure != null && startupFailure.retryable)
@@ -6297,6 +6367,17 @@ open class CarPlayHostActivity : ComponentActivity() {
             appendLog("wireless startup recovery stopped generation=$restartGeneration reason=$startupFailure retries=${startupRetryBudget.retries}")
             return
         }
+        if (startupFailure == null) {
+            genericReconnectBudget.onLoss(android.os.SystemClock.elapsedRealtime())
+            if (genericReconnectBudget.isExhausted()) {
+                startupRetryStopped = true
+                if (hostAppearanceResumed) CamryRecovery.check(this, failed = true)
+                startupRetryButton?.visibility = View.VISIBLE
+                setConnectionStage(reason, englishReason)
+                appendLog("generic reconnect budget exhausted attempts=${genericReconnectBudget.attempts} reason=$reason")
+                return
+            }
+        }
         reconnectScheduled = true
         callPopupSessionReady = false
         updateCallPopupGuard()
@@ -6306,24 +6387,15 @@ open class CarPlayHostActivity : ComponentActivity() {
         } else if (reason.contains("AirPlay iAP tunnel", ignoreCase = true)) {
             IAP_TUNNEL_RECONNECT_DELAY_MILLIS
         } else {
-            (RECONNECT_DELAY_MILLIS * (1L shl reconnectAttempts.coerceAtMost(4))).coerceAtMost(30_000L)
+            (RECONNECT_DELAY_MILLIS * (1L shl genericReconnectBudget.attempts.coerceAtMost(4))).coerceAtMost(30_000L)
         }
-        reconnectAttempts += 1
+        if (startupFailure == null) genericReconnectBudget.recordAttempt()
         appendLog("$reason; retrying in ${delayMillis}ms generation=$generation startupFailure=$startupFailure startupRetries=${startupRetryBudget.retries}")
         val controlRunsAtFailure = controlRunningCount
-        val retry = Runnable {
-            reconnectScheduled = false
-            pendingReconnect = null
-            reconnectWaitsForBluetooth = false
-            if (menuOpen && generation == restartGeneration) recoveryPendingAfterMenu = true
-            if (
-                shuttingDown.get() ||
-                menuOpen ||
-                handshakeResetInProgress || startupRetryStopped ||
-                generation != restartGeneration
-            ) {
-                return@Runnable
-            }
+        val runRetry = Runnable {
+            if (shuttingDown.get() || menuOpen || handshakeResetInProgress ||
+                startupRetryStopped || generation != restartGeneration
+            ) return@Runnable
             // A wired attempt can report a failure and still go on: a second CarPlay mode request
             // failed while the iPhone was already switching, and the switch then completed (#873).
             // Leave it alone only if it is still running; a loss after its recovery still restarts.
@@ -6332,6 +6404,17 @@ open class CarPlayHostActivity : ComponentActivity() {
                 return@Runnable
             }
             restartCarPlay("Reconnecting after $reason")
+        }
+        val retry = Runnable {
+            reconnectScheduled = false
+            pendingReconnect = null
+            reconnectWaitsForBluetooth = false
+            if (menuOpen && generation == restartGeneration) {
+                recoveryPendingAfterMenu = true
+                deferredMenuRetry = runRetry
+            } else {
+                runRetry.run()
+            }
         }
         pendingReconnect = retry
         reconnectWaitsForBluetooth = englishReason.contains(BluetoothRadioCheck.RADIO_OFF_MARK, true)
@@ -6350,12 +6433,14 @@ open class CarPlayHostActivity : ComponentActivity() {
         ClusterActivityOutput.setStreamActive(false)
         setConnectionStage(reason)
         Log.i(TAG, "$reason; rebuilding stack at ${size.width}x${size.height}")
+        deferredMenuRetry = null
         val generation = ++restartGeneration
         handshakeResetInProgress = true
         callPopupSessionReady = false
         updateCallPopupGuard()
         val oldController = controller
         val oldSink = sink
+        if (oldController?.isWiredTransport == true) WiredTeardownGuard.hold(oldController)
         CarPlayMediaKeys.detach(oldController)
         CarPlayBackgroundSession.clear(oldController, keepOwner = true)
         controller = null
@@ -6367,8 +6452,11 @@ open class CarPlayHostActivity : ComponentActivity() {
         val diagnosticLog = sessionLog
         teardownExecutor.execute {
             val started = System.nanoTime()
-            oldController?.close()
-            val completed = oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
+            closeRetiringController(oldController)
+            val completed = oldController?.awaitClosed(
+                if (oldController.isWiredTransport) WIRED_RESTART_CLOSE_TIMEOUT_MILLIS else CONTROLLER_CLOSE_TIMEOUT_MILLIS,
+            ) ?: true
+            WiredTeardownGuard.prune()
             AsyncDiagnosticLog.append(
                 diagnosticLog,
                 "${CarPlayController.CONNECTION_DIAGNOSTIC_PREFIX} generation=$generation " +
@@ -6381,10 +6469,44 @@ open class CarPlayHostActivity : ComponentActivity() {
                     handshakeResetInProgress = false
                     // The display can rotate again while the old stack is closing. Use the
                     // latest accepted size, and wait for any pending resize to settle first.
-                    maybeStartCarPlay()
+                    if (wirelessEnabled || !showPendingWiredTeardown("restart")) maybeStartCarPlay()
                 }
             }
         }
+    }
+
+    private fun showPendingWiredTeardown(operation: String): Boolean {
+        val attempts = WiredTeardownGuard.pendingControllerAttempts()
+        if (attempts.isEmpty()) return false
+        AsyncDiagnosticLog.append(
+            sessionLog,
+            "${CarPlayController.CONNECTION_DIAGNOSTIC_PREFIX} generation=$restartGeneration " +
+                "$operation blocked wiredTeardown=PENDING controllerAttempts=${attempts.joinToString(",")}",
+        )
+        waitingForWiredClose = true
+        startupRetryStopped = true
+        startupRetryButton?.visibility = View.VISIBLE
+        setConnectionStage(getString(R.string.wired_teardown_pending, getString(R.string.retry_carplay_connection)))
+        return true
+    }
+
+    /** A wired close can block before its teardown thread starts. Keep that work inside the wait bound. */
+    private fun closeRetiringController(owner: CarPlayController?) {
+        if (owner == null) return
+        if (owner.isWiredTransport) {
+            Thread(owner::close, "diplay-retiring-controller").apply {
+                isDaemon = true
+                start()
+            }
+        } else {
+            owner.close()
+        }
+    }
+
+    private fun cancelPendingAdoption() {
+        pendingAdoptRetry?.let { mainHandler.removeCallbacks(it) }
+        pendingAdoptRetry = null
+        backgroundAdoptionBudget.reset()
     }
 
     private fun showDiPlayHome(page: String = "home") {
@@ -6518,6 +6640,15 @@ open class CarPlayHostActivity : ComponentActivity() {
         onLeft()
     }
 
+    private fun resumeMenuRecovery(deferredRetry: Runnable?) {
+        if (startupRetryStopped || reconnectScheduled) return
+        if (deferredRetry != null) {
+            deferredRetry.run()
+        } else {
+            reconnectAfterLoss("Connection lost while settings were open")
+        }
+    }
+
     private fun finishSettingsMenu(prefix: String, reconnect: Boolean) {
         if (!menuOpen) return
         menuOpen = false
@@ -6539,9 +6670,12 @@ open class CarPlayHostActivity : ComponentActivity() {
         val failure = failurePendingAfterMenu
         failurePendingAfterMenu = null
         val recoveryPending = recoveryPendingAfterMenu || failure != null
+        val deferredRetry = deferredMenuRetry
+        deferredMenuRetry = null
         recoveryPendingAfterMenu = false
         if (reconnect) {
             startupRetryBudget.manualRetry()
+            genericReconnectBudget.reset()
             startupRetryStopped = false
         }
         if (failure?.startupFailure != null && !reconnect) {
@@ -6550,8 +6684,10 @@ open class CarPlayHostActivity : ComponentActivity() {
             createStatusReporter(restartGeneration)(failure)
         } else if (handshakeResetInProgress) {
             startAfterHandshakeReset = true
-        } else if ((reconnect || recoveryPending) && controller != null) {
-            restartCarPlay(if (reconnect) "Settings saved; reconnecting" else "Connection lost while settings were open; reconnecting")
+        } else if (reconnect && controller != null) {
+            restartCarPlay("Settings saved; reconnecting")
+        } else if (recoveryPending && controller != null) {
+            resumeMenuRecovery(deferredRetry)
         } else {
             maybeStartCarPlay()
         }
@@ -6629,6 +6765,8 @@ open class CarPlayHostActivity : ComponentActivity() {
         if (CarPlayBackgroundSession.isOwner(this)) CamryBootService.manual()
         pendingReconnect?.let { mainHandler.removeCallbacks(it) }
         pendingReconnect = null
+        deferredMenuRetry = null
+        cancelPendingAdoption()
         reconnectScheduled = false
         reconnectWaitsForBluetooth = false
         mainHandler.removeCallbacks(pollConfiguration)
@@ -6641,6 +6779,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(applyDisplaySize)
         val oldController = controller
         val oldSink = sink
+        if (oldController?.isWiredTransport == true) WiredTeardownGuard.hold(oldController)
         CarPlayMediaKeys.detach(oldController)
         CarPlayBackgroundSession.clear(oldController)
         controller = null
@@ -6650,8 +6789,9 @@ open class CarPlayHostActivity : ComponentActivity() {
         discardLastPicture()
         Log.i(TAG, "shutdown reason=$reason terminateProcess=$terminateProcess")
         teardownExecutor.execute {
-            oldController?.close()
+            closeRetiringController(oldController)
             val clean = oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
+            WiredTeardownGuard.prune()
             oldSink?.let(::closeRetiringSink)
             airPlayCommandExecutor.shutdown()
             applicationContext.stopService(Intent(applicationContext, CarPlayVpnService::class.java))
@@ -7269,6 +7409,7 @@ open class CarPlayHostActivity : ComponentActivity() {
         const val RECONNECT_DELAY_MILLIS = 2_000L
         const val IAP_TUNNEL_RECONNECT_DELAY_MILLIS = 15_000L
         const val CONTROLLER_CLOSE_TIMEOUT_MILLIS = 4_000L
+        const val WIRED_RESTART_CLOSE_TIMEOUT_MILLIS = 20_000L
         const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
         const val PROTOCOL_TRACE_PREFIX = "TRACE "
@@ -7353,6 +7494,8 @@ internal fun statusBarHiddenByAnotherWindow(display: CarPlaySessionDisplay, widt
 
 /** Process-local hand-off for keeping the CarPlay session alive while no Activity is visible. */
 internal object CarPlayBackgroundSession {
+    @Volatile var revision = 0L
+        private set
     @Volatile var active = false
     @Volatile var callPopupReady = false
     /** The running session's hotspot: a host that adopts the session never saw its HotspotReady. */
@@ -7407,6 +7550,7 @@ internal object CarPlayBackgroundSession {
     fun store(controller: CarPlayController, sink: AndroidMediaSink, width: Int, height: Int,
         owner: Any, display: CarPlaySessionDisplay, stop: (() -> Unit) -> Unit) {
         if (this.controller !== controller) {
+            revision++
             callPopupReady = false
             hotspotReady = null
         }

@@ -179,6 +179,35 @@ class Iap2WirelessControlClientTest {
         }
     }
 
+    @Test fun repeatedCarPlayAvailabilityIsCappedAtMaximumStartSessionSends() {
+        val cap = Iap2WirelessControlClient.MAX_CARPLAY_START_SESSION_SENDS
+        val flood = cap * 4
+        val traces = mutableListOf<String>()
+        val progress = mutableListOf<String>()
+        val session = Iap2ControlClientTestHarness.scriptedSession(flood) { traces += it }
+        val result = Iap2WirelessControlClient(session, Iap2ControlClientTestHarness.fakeMfi()).run(
+            identification = Iap2IdentificationConfig(
+                name = "wireless",
+                modelIdentifier = "wireless",
+                manufacturer = "DiPlay",
+                serialNumber = "0001",
+                firmwareVersion = "1.0",
+                hardwareVersion = "1.0",
+                carPlayUsbInterfaceNumber = 4,
+                wireless = Iap2WirelessIdentification("AA:BB:CC:DD:EE:FF", "LIVI"),
+            ),
+            endpoint = endpoint(),
+            timeoutMillis = 500L,
+            onProgress = { progress += it },
+        )
+        assertEquals(cap, traces.count { it.startsWith("IAP2 TX [test] 0x4301") })
+        assertEquals(cap, result.carPlayStartSessionsSent)
+        assertEquals(
+            flood - cap,
+            progress.count { "ignored: maximum CarPlay StartSession sends reached" in it },
+        )
+    }
+
     private fun endpoint(ap: ByteArray? = null): Iap2WirelessCarPlayEndpoint = Iap2WirelessCarPlayEndpoint(
         ssid = "LIVI",
         passphrase = "secret123",

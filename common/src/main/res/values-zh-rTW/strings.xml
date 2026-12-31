@@ -1039,4 +1039,5 @@
     <string name="camry_recovery_parked_unknown">停車時間未知</string>
     <string name="camry_recovery_continue">繼續導航</string>
     <string name="camry_recovery_cruise_only">僅巡航</string>
+    <string name="wired_teardown_pending">USB 清理仍在進行中。請拔除 iPhone，稍候，然後點按「%1$s」。</string>
 </resources>

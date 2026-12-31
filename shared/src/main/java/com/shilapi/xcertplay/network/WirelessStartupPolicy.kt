@@ -8,6 +8,11 @@ object WirelessStartupPolicy {
     const val INTERFACE_POLL_MILLIS = 250L
     const val STABLE_SAMPLES = 3
     const val FIRST_TCP_MILLIS = 30_000L
+    /**
+     * After the phone's session SETUP (deviceID), a good connection renders a frame within
+     * 0.2-0.5 s. Five seconds gives ~10x headroom so a stalled handshake retries sooner.
+     */
+    const val SETUP_SESSION_WAIT_MILLIS = 5_000L
     const val MAX_STARTUP_RETRIES = 5
     const val STABLE_SESSION_MILLIS = 60_000L
 }

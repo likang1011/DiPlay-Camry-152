@@ -5,6 +5,8 @@ import com.shilapi.xcertplay.iap2.message.Iap2ControlMessages
 import com.shilapi.xcertplay.iap2.session.Iap2Session
 import com.shilapi.xcertplay.iap2.wire.Iap2Frame
 import com.shilapi.xcertplay.mfi.Iap2MfiAuthenticationClient
+import com.shilapi.xcertplay.orchestration.WiredStartAgain
+import com.shilapi.xcertplay.orchestration.WiredStartSessionState
 import java.net.Inet6Address
 import java.net.InetAddress
 
@@ -29,7 +31,8 @@ class Iap2WiredControlClient(
         vehicleStatusProvider: VehicleStatusProvider? = null,
         onIncoming: (Iap2Frame) -> Unit = {},
         onProgress: (String) -> Unit = {},
-        startSessionAgain: () -> StartAgain = { StartAgain.DONE },
+        nanoTime: () -> Long = System::nanoTime,
+        startSessionAgain: (WiredStartSessionState) -> StartAgain = { StartAgain.DONE },
     ): Iap2WiredControlResult {
         require(availableCurrentMilliAmps in 0..0xffff) {
             "availableCurrentMilliAmps must be in 0..65535"
@@ -58,8 +61,8 @@ class Iap2WiredControlClient(
 
         var forwardedFrames = 0
         val rxLog = Iap2RxLog()
-        var carPlayStartSessions = 0
-        var startAgainDecided = false
+        var startState: WiredStartSessionState? = null
+        var startAgainDone = false
         val location = Iap2LocationReporter(locationProvider, onProgress)
         val vehicleStatus = Iap2VehicleStatusReporter(vehicleStatusProvider, onProgress)
         val routeGuidanceRefresh = Iap2RouteGuidanceRefresh()
@@ -67,7 +70,12 @@ class Iap2WiredControlClient(
             while (true) {
                 val remaining = remainingMillis(deadlineNanos)
                 if (remaining == 0L) {
-                    return Iap2WiredControlResult(Iap2WiredControlTerminal.TIMED_OUT, stage, forwardedFrames, carPlayStartSessions)
+                    return Iap2WiredControlResult(
+                        Iap2WiredControlTerminal.TIMED_OUT,
+                        stage,
+                        forwardedFrames,
+                        startState?.totalSent ?: 0,
+                    )
                 }
                 routeGuidanceRefresh.retryIfDue()?.let { attempt ->
                     send(Iap2ControlMessages.startRouteGuidanceUpdates(), deadlineNanos)
@@ -76,14 +84,33 @@ class Iap2WiredControlClient(
                 location.tick { send(it, deadlineNanos) }
                 vehicleStatus.tick { send(it, deadlineNanos) }
                 var startAgainPending = false
-                if (!startAgainDecided && stage == Iap2WiredControlStage.CARPLAY_START_SENT) {
-                    when (startSessionAgain()) {
+                val currentState = startState
+                if (!startAgainDone && currentState != null && stage == Iap2WiredControlStage.CARPLAY_START_SENT) {
+                    when (startSessionAgain(currentState)) {
                         StartAgain.WAIT -> startAgainPending = true
-                        StartAgain.DONE -> startAgainDecided = true
-                        StartAgain.SEND -> {
-                            startAgainDecided = true
+                        StartAgain.DONE -> startAgainDone = true
+                        StartAgain.SEND_CLOSED_LINK -> {
                             send(carPlayStartSession(endpoint), deadlineNanos)
-                            carPlayStartSessions++
+                            val now = nanoTime()
+                            val nextState = currentState.copy(
+                                lastSentAtNanos = now,
+                                closedLinkRetrySent = true,
+                                totalSent = currentState.totalSent + 1,
+                            )
+                            startState = nextState
+                            onProgress(START_SESSION_CLOSED_LINK_AGAIN_PROGRESS)
+                            startAgainPending = !nextState.openLinkRetrySent &&
+                                nextState.totalSent < WiredStartAgain.MAX_TOTAL_SENDS
+                        }
+                        StartAgain.SEND_OPEN_LINK -> {
+                            send(carPlayStartSession(endpoint), deadlineNanos)
+                            val now = nanoTime()
+                            startState = currentState.copy(
+                                lastSentAtNanos = now,
+                                openLinkRetrySent = true,
+                                totalSent = currentState.totalSent + 1,
+                            )
+                            startAgainDone = true
                             onProgress(START_SESSION_AGAIN_PROGRESS)
                         }
                     }
@@ -102,7 +129,7 @@ class Iap2WiredControlClient(
                             Iap2WiredControlTerminal.CHANNEL_CLOSED,
                             stage,
                             forwardedFrames,
-                            carPlayStartSessions,
+                            startState?.totalSent ?: 0,
                         )
                     }
                     if (remainingMillis(deadlineNanos) == 0L) {
@@ -110,7 +137,7 @@ class Iap2WiredControlClient(
                             Iap2WiredControlTerminal.TIMED_OUT,
                             stage,
                             forwardedFrames,
-                            carPlayStartSessions,
+                            startState?.totalSent ?: 0,
                         )
                     }
                     continue
@@ -124,12 +151,31 @@ class Iap2WiredControlClient(
                     CARPLAY_AVAILABILITY -> {
                         onProgress("iap2 rx=0x4300 carplay-availability")
                         onProgress(carPlayAvailabilitySummary(incoming.payload))
-                        // LIVI sends its wired answer on every availability notification; do not gate it on
-                        // the phone's advertised availability boolean.
-                        send(carPlayStartSession(endpoint), deadlineNanos)
-                        stage = Iap2WiredControlStage.CARPLAY_START_SENT
-                        carPlayStartSessions++
-                        onProgress("iap2 tx=0x4301 carplay-start-session")
+                        val previous = startState
+                        val replies = previous?.availabilityReplies ?: 0
+                        val total = previous?.totalSent ?: 0
+                        if (!carPlayAvailabilityReplyAllowed(replies, MAX_CARPLAY_START_SESSION_SENDS) ||
+                            total >= WiredStartAgain.MAX_TOTAL_SENDS
+                        ) {
+                            onProgress("iap2 0x4301 ignored: maximum CarPlay StartSession sends reached")
+                        } else if (previous != null &&
+                            nanoTime() - previous.lastSentAtNanos < WiredStartAgain.QUIET_MILLIS * 1_000_000L
+                        ) {
+                            onProgress("iap2 0x4301 ignored: duplicate availability during quiet period")
+                        } else {
+                            send(carPlayStartSession(endpoint), deadlineNanos)
+                            val now = nanoTime()
+                            stage = Iap2WiredControlStage.CARPLAY_START_SENT
+                            startState = WiredStartSessionState(
+                                firstSentAtNanos = previous?.firstSentAtNanos ?: now,
+                                lastSentAtNanos = now,
+                                availabilityReplies = replies + 1,
+                                closedLinkRetrySent = previous?.closedLinkRetrySent ?: false,
+                                openLinkRetrySent = previous?.openLinkRetrySent ?: false,
+                                totalSent = total + 1,
+                            )
+                            onProgress("iap2 tx=0x4301 carplay-start-session")
+                        }
                     }
 
                     Iap2LocationMessages.START_LOCATION_INFORMATION, Iap2LocationMessages.STOP_LOCATION_INFORMATION -> {
@@ -161,12 +207,15 @@ class Iap2WiredControlClient(
     }
 
     /** Asked while a session is awaited after `carplay-start-session`; see WiredStartAgain. */
-    enum class StartAgain { WAIT, SEND, DONE }
+    enum class StartAgain { WAIT, SEND_CLOSED_LINK, SEND_OPEN_LINK, DONE }
 
     companion object {
         const val NO_TIMEOUT_MILLIS = Long.MAX_VALUE
         const val START_SESSION_AGAIN_PROGRESS =
             "iap2 tx=0x4301 carplay-start-session again: no AirPlay connection since the USB network opened"
+        const val START_SESSION_CLOSED_LINK_AGAIN_PROGRESS =
+            "iap2 tx=0x4301 carplay-start-session-closed-link-again"
+        internal const val MAX_CARPLAY_START_SESSION_SENDS = WiredStartAgain.MAX_AVAILABILITY_REPLIES
         private const val START_AGAIN_POLL_MILLIS = 500L
         private const val CARPLAY_AVAILABILITY = 0x4300
         private const val CARPLAY_START_SESSION = 0x4301
@@ -198,7 +247,7 @@ class Iap2WiredControlClient(
                 val available = availability?.available
                 val transport = availability?.identifier
                 "iap2 4300 wiredAvailable=$available usbTransport=${transport ?: "none"}"
-            } catch (error: RuntimeException) {
+            } catch (error: Exception) {
                 "iap2 4300 decode failed: ${error.message}"
             }
         }
@@ -265,3 +314,6 @@ data class Iap2WiredControlResult(
     val forwardedFrames: Int,
     val carPlayStartSessionsSent: Int,
 )
+
+/** Pure cap decision for 0x4300 replies, kept out of the loop so it can be tested directly. */
+internal fun carPlayAvailabilityReplyAllowed(replies: Int, cap: Int): Boolean = replies < cap

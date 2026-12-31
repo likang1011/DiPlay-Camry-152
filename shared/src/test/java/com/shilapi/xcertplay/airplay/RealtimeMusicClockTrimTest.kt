@@ -117,7 +117,7 @@ class RealtimeMusicClockTrimTest {
             val format = AudioFormat(AudioCodecKind.LPCM, 48_000, 2, AudioChannelMapper.STREAM_TYPE_MAIN_HIGH_AUDIO, "media")
             renderer = type.declaredConstructors.single { !it.isSynthetic }.apply { isAccessible = true }
                 .newInstance(format, false, com.shilapi.xcertplay.media.EnforcedAudioChannel.NORMAL, false, 0, 0, AudioFocusCoordinator(null, false), 0, startMs,
-                    { line: String -> reports += line }, 0L, false, null, false, "usb", false, { false })
+                    { line: String -> reports += line }, 0L, false, null, false, "usb", false, { false }, false)
             field("started").set(renderer, true)
             // These simulations specifically exercise the opt-in drift compensation.
             field("wiredAudioClockTrimEnabled").setBoolean(renderer, true)

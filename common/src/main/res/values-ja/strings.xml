@@ -1081,4 +1081,5 @@
     <string name="camry_recovery_parked_unknown">Parked duration unknown</string>
     <string name="camry_recovery_continue">Continue navigation</string>
     <string name="camry_recovery_cruise_only">Cruise only</string>
+    <string name="wired_teardown_pending">USBの終了処理が続いています。iPhoneを外して待ち、「%1$s」をタップしてください。</string>
 </resources>
